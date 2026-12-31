@@ -24,6 +24,7 @@ if let onlyApp, !isDesktop, Mode.current != .windows || CommandLine.arguments.co
     app.delegate = stub; app.setActivationPolicy(.regular); app.run()
 } else {
     let controller = Controller()
+    if !controller.separate { Decoder.warmUp() }   // the windows will be in this process
     app.delegate = controller
     // Tuxlight itself lives in the menu bar; the programs of the PC are the ones in the Dock.
     app.setActivationPolicy(quiet || controller.separate ? .accessory : .regular)
