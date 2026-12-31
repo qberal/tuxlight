@@ -91,6 +91,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - Size: the Mac window follows the hand and the picture catches up (70 to 100 ms with Edge). Meanwhile its last column and row are extended (`Mirror.paint`). Three sizes at most on their way, or the program falls behind.
 - Refused size: GNOME says it passed it on (`Resized`); without a picture of that size soon after, the window goes back to the program's own, which becomes its minimum.
 - The name of a file can lie (`invoice.command` with a PDF inside): the Mac chooses the app by the type and never lets macOS decide alone (`Kind.app`).
+- macOS leaves a `._` file beside nearly every file it copies. Never refuse one: `FileManager.copyItem` gives the copy up and leaves an empty file on the PC. `share` lets those not used for longest go; by use and not by age, since an attribute written to one that has just gone is lost without an error. Several copies at once lose 3 files in 10,000 to "Attribute not found" whatever the server answers.
 - An empty `T` from the Mac means "I copied something that I keep": without it, copying the same thing again on the PC would not leave.
 - The mounted folder: the kernel of the Mac asks questions as root; always answer the same owner, otherwise every extended attribute is refused. sshfs over fuse-t loses accented names and misses deletions.
 - `rm -rf` on a folder that contains a mount would erase the files of the PC: always `rm -x`, and `rmdir` for the mount point.
