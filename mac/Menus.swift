@@ -44,12 +44,17 @@ enum MenuText {
         let r = VNRecognizeTextRequest(); r.recognitionLevel = .accurate; r.recognitionLanguages = ["fr-FR", "en-US"]; r.usesLanguageCorrection = true
         return r
     }
-    /// The first use loads the model, which can take a while.
+    /// macOS prepares its model for each app: 20 to 60 s of work the first time, 0.2 s and 15 MB at every start. So only
+    /// for a program whose menus have needed it once, and no menu waits for it.
+    private(set) static var ready = false
+    private static var asked = false
     static func warmUp() {
+        if asked { return }; asked = true
         queue.async {
             let t = Date(), i = NSImage(size: NSSize(width: 240, height: 60), flipped: false) { r in NSColor.white.set(); r.fill(); "Nouvelle fenêtre".draw(at: NSPoint(x: 20, y: 20), withAttributes: [.font: NSFont.systemFont(ofSize: 15)]); return true }
             if let c = i.cgImage(forProposedRect: nil, context: nil, hints: nil) { try? VNImageRequestHandler(cgImage: c).perform([request()]) }
             log("text reading ready in \(Int(Date().timeIntervalSince(t) * 1000)) ms")
+            DispatchQueue.main.async { ready = true }
         }
     }
     static func read(_ b: CVPixelBuffer, size: CGSize, k px: CGFloat, then: @escaping ([Line]) -> Void) {
