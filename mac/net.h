@@ -15,4 +15,5 @@ double tuxlight_blank(const void *wire, uint32_t sid);
 void tuxlight_trouble(const void *wire, uint8_t *text, size_t room);
 void tuxlight_close(const void *wire);
 void tuxlight_free(const void *wire);
+void tuxlight_forget(const void *wire);
 bool tuxlight_relay(const char *path);

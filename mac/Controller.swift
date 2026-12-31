@@ -434,7 +434,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
 
     /// Nothing goes through, not even SSH (Link): the windows say so when they would without a connection, but nothing is closed, the PC goes on from there.
     private func away(_ on: Bool) {
-        if on { drops.left(); clipboard.bye() } else if clipboardHere { clipboard.hello() }
+        if on { releaseKeys(); drops.left(); clipboard.bye() } else if clipboardHere { clipboard.hello() }
         for m in mirrors.values where !m.info.popup { m.away(on) }
         desktop?.pause(on ? trouble : nil); tellWaiting(); publish()
         unsure = nil; if on { return }
@@ -831,6 +831,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if let m = front { m.afterFocus(go) } else { go() }
     }
     private func hold(_ m: Set<UInt32>) {
+        let m = isConnected ? m : []   // not pressed there (Link.send): once more with the next key
         for k in mods.subtracting(m) { raw(k, false) }
         for k in m.subtracting(mods) { raw(k, true) }
         mods = m

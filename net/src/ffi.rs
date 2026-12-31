@@ -38,6 +38,9 @@ pub unsafe extern "C" fn tuxlight_say(w: *const Wire, how: u8, kind: u8, sid: u3
 pub unsafe extern "C" fn tuxlight_after_all(w: *const Wire) { unsafe { &*w }.with(|c| c.after_all()); }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_state(w: *const Wire) -> State { unsafe { &*w }.state() }
+/// What was typed and pressed and has not arrived is not wanted any more.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tuxlight_forget(w: *const Wire) { unsafe { &*w }.with(|c| c.forget()); }
 /// Microseconds since a piece of a picture of that stream came, of any for 0.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_blank(w: *const Wire, sid: u32) -> f64 { let t = unsafe { &*w }.with(|c| c.piece(sid)); now_us().saturating_sub(t) as f64 }

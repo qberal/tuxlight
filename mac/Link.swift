@@ -174,10 +174,12 @@ final class Link {
             if s < 1 { wait(false); if Link.failures > 0 { Link.failures = 0 } }
             // Without SSH beside it the other end may be gone as well: it says something every second.
             let most = p.isRunning ? 5 : 3.5
+            // The shared connection is still there: SSH would have noticed by now. For what `ask` cannot find out, on a full disk for one.
+            let sure = s > 30 && (20..<1e9).contains(Link.age(Link.socket))
             if s > most || away {
                 // Another session only once SSH gets through where UDP does not, tried again for a second since. When both are dead it would not get through
                 // either, and it needs a login that a locked Mac refuses: this one goes on by itself when the network is back.
-                if asked && yes > 1 || !Link.shares {
+                if asked && yes > 1 || sure || !Link.shares {
                     // Where it stops working again and again, SSH alone.
                     if p.isRunning { Link.failures += 1; if Link.failures > 2 { Link.avoid = ProcessInfo.processInfo.systemUptime + 600; Link.failures = 0 } }
                     return end("nothing from the PC for \(Int(s)) s", v)
@@ -185,12 +187,15 @@ final class Link {
                 wait(true)
             }
             if asked { send("P") { $0.put(nowMicros()) } } else if s > most - 2 || away { Link.ask() }
-            soon = asked || (away ? !FileManager.default.fileExists(atPath: Link.socket) : s > 1)
+            soon = asked || s < 60 && (away ? !FileManager.default.fileExists(atPath: Link.socket) : s > 1)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + (soon ? 0.25 : 1)) { [weak self] in self?.watch(p) }
     }
     private func wait(_ on: Bool) {
         guard locked({ let new = waits != on && !ended; if new { waits = on }; return new }) else { return }
+        // What was pressed just before and did not get there must not come much later, in another window. It is lost, as with another session.
+        if on, let v = locked({ way }) { tuxlight_forget(v.wire) }
+        launched = []
         log(on ? "nothing goes through, the session waits for the network" : "the network is back"); onAway?(on)
     }
     /// The PC did not answer when it was called 2.5 s ago, after a sleep or on another network. `old`: how long ago it last did, the sleep
@@ -206,9 +211,11 @@ final class Link {
     private static var shares: Bool { master != nil || onlyApp != nil && !quiet && !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty }
     /// How long ago SSH got through, for every app: the age of this file, or of the shared connection.
     private static let answer = socket + "-answer"
-    static var answered: Double {
-        func age(_ f: String) -> Double { var s = stat(); return lstat(f, &s) == 0 && (f == socket || s.st_size > 0) ? Date().timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) - Double(s.st_mtimespec.tv_nsec) / 1e9 : .infinity }
-        return min(age(answer), age(socket))
+    static var answered: Double { min(age(answer), age(socket)) }
+    private static func age(_ f: String) -> Double {
+        var s = stat(); guard lstat(f, &s) == 0, f == socket || s.st_size > 0 else { return .infinity }
+        let a = Date().timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) - Double(s.st_mtimespec.tv_nsec) / 1e9
+        return a < -1 ? .infinity : a   // the clock was put back: it says nothing
     }
     /// Does SSH get through? Only through the shared connection (no way of its own: ProxyCommand), so without a login: nothing to sign or to touch, not a line in
     /// the journal of the PC. One app asks for all of them.
@@ -216,10 +223,10 @@ final class Link {
         guard FileManager.default.fileExists(atPath: socket) else { return }
         let f = Darwin.open(answer, O_RDWR | O_CREAT | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600); guard f >= 0 else { return }
         let q = Process(), e = Pipe(); q.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        q.arguments = ["-T", "-n", "-S", socket, "-o", "ControlMaster=no", "-o", "ProxyCommand=false"] + options + [host, "true"]; q.standardOutput = FileHandle.nullDevice; q.standardError = e
+        q.arguments = ["-T", "-n", "-S", socket, "-o", "ControlMaster=no", "-o", "ProxyCommand=false", "-o", "LogLevel=ERROR"] + options + [host, "true"]; q.standardOutput = FileHandle.nullDevice; q.standardError = e
         q.terminationHandler = { q in
-            // Refused: more programs than one connection takes, but the PC said so.
-            if q.terminationStatus == 0 || String(decoding: e.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains("refused by peer") { pwrite(f, "1", 1, 0) }
+            // 255 is SSH itself, anything else what the PC made of it. Refused: more programs than one connection takes, but the PC said so.
+            if q.terminationReason == .exit && q.terminationStatus != 255 || String(decoding: e.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains("refused by peer") { pwrite(f, "1", 1, 0) }
             Darwin.close(f)
         }
         do { try q.run() } catch { Darwin.close(f) }
@@ -244,8 +251,11 @@ final class Link {
         return d
     }
 
+    /// While nothing goes through: programs to start, each once however often it is clicked.
+    private var launched = Set<String>()
     /// A message for reader.rs on the PC.
     func tell(_ o: [String: Any]) {
+        if away, o["type"] != nil || (o["launch"] as? String).map({ !launched.insert($0).inserted }) == true { return }
         guard let d = try? JSONSerialization.data(withJSONObject: o) else { return }
         if dumpDir != nil { log("tell \(String(decoding: d, as: UTF8.self))") }
         send("J") { $0.append(d) }
