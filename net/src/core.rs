@@ -446,7 +446,8 @@ impl Core {
     /// When to call `transmit` again if nothing happens before.
     pub fn timeout(&mut self, now: Us) -> Us {
         if self.over { return now + 1000 * MS; }
-        let mut t = self.spoke + if self.up { 1000 * MS } else { 100 * MS };
+        // Before the first answer nothing is said on a beat: what is tried again has its own time below.
+        let mut t = 1000 * MS + if self.up { self.spoke } else { now };
         if let Some(a) = self.answer_at { t = t.min(a); }
         if let Some(a) = self.probe_at() { t = t.min(a); }
         if let Some(a) = self.lost_at() { t = t.min(a); }

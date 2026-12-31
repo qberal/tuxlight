@@ -37,11 +37,11 @@ impl Net {
     }
 }
 
-struct World { now: Us, ends: [Core; 2], net: Net }
+struct World { now: Us, ends: [Core; 2], net: Net, looks: u64 }
 impl World {
     fn new(down: Way, up: Way, seed: u64) -> World {
         let mut keys = [0; 64]; for (i, k) in keys.iter_mut().enumerate() { *k = i as u8; }
-        World { now: 1_000_000, ends: [Core::new(&keys, false, 1_000_000), Core::new(&keys, true, 1_000_000)], net: Net { way: [up, down], free: [0; 2], last: [0; 2], bad: [0; 2], dice: Dice(seed * 7919 + 1), mail: BinaryHeap::new(), bags: vec![], n: 0, dropped: 0 } }
+        World { now: 1_000_000, ends: [Core::new(&keys, false, 1_000_000), Core::new(&keys, true, 1_000_000)], net: Net { way: [up, down], free: [0; 2], last: [0; 2], bad: [0; 2], dice: Dice(seed * 7919 + 1), mail: BinaryHeap::new(), bags: vec![], n: 0, dropped: 0 }, looks: 0 }
     }
     fn flush(&mut self, e: usize) { while let Some(p) = self.ends[e].transmit(self.now) { self.net.send(self.now, 1 - e, p); } }
     /// Until `until`, or something came: (which end, what).
@@ -49,7 +49,9 @@ impl World {
         loop {
             for e in 0..2 { self.flush(e); }
             let mail = self.net.mail.peek().map_or(Us::MAX, |m| m.0.0);
-            let next = mail.min(self.ends[0].timeout(self.now).max(self.now + 50)).min(self.ends[1].timeout(self.now).max(self.now + 50)).min(until);
+            let again = [0, 1].map(|e| { let t = self.ends[e].timeout(self.now); assert!(t > self.now, "end {e} has nothing to send and looks again at once: its thread never sleeps"); t.max(self.now + 50) });
+            self.looks += 1;
+            let next = mail.min(again[0]).min(again[1]).min(until);
             self.now = self.now.max(next);
             while let Some(Reverse((_, _, b))) = self.net.mail.peek().filter(|m| m.0.0 <= self.now).copied() {
                 self.net.mail.pop();
@@ -129,6 +131,22 @@ fn nothing_missing() {
         assert_eq!((heard, heard_later), ([said[1], said[0]], [later[1], later[0]]), "seed {seed}");
         assert_eq!(seen, shown.map(|s| s as i64), "seed {seed}");
         assert!(told > 100);
+    }
+}
+
+/// Nobody at the other end, or packets that go through one way only, or not any more: it is tried again and again, and the thread sleeps in between.
+#[test]
+fn rests() {
+    let (open, shut) = (NETS[0].1, way(0.3, 0., 1., 1., 940., 1 << 20));
+    for (name, down, up) in [("nobody", shut, shut), ("the Mac is not answered", shut, open), ("gone", open, open)] {
+        let mut w = World::new(down, up, 1);
+        if name == "gone" { let t = w.now + 2000 * MS; while w.now < t { w.step(t); } assert!(w.ends.iter().all(Core::is_up)); w.net.way = [shut; 2]; }
+        let (looks, sent, t) = (w.looks, w.ends[1].counts.sent, w.now + 60_000 * MS);
+        while w.now < t { w.step(t); }
+        let (looks, sent) = (w.looks - looks, w.ends[1].counts.sent - sent);
+        println!("{name}: 60 s, both ends together looked {looks} times, the Mac spoke {sent} times");
+        assert!(looks < 600, "{name}: {looks}");
+        assert!(sent >= 40, "{name}: {sent}");
     }
 }
 

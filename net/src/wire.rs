@@ -210,12 +210,19 @@ impl Wire {
         let mut next = 0;
         while !self.stop.load(Acquire) {
             let now = now_us();
+            let mut most = 1_000_000;
             let sock = match &self.way {
-                Way::Direct { sock, known } => { if !known.is_empty() && !self.core().is_up() && again.now() && let Ok(s) = socket(0) { *sock.lock().unwrap() = Arc::new(s); } Some(sock.lock().unwrap().clone()) }
+                Way::Direct { sock, known } => {
+                    if !known.is_empty() && !self.core().is_up() {
+                        if again.now() && let Ok(s) = socket(0) { *sock.lock().unwrap() = Arc::new(s); }
+                        most = again.left().min(most);
+                    }
+                    Some(sock.lock().unwrap().clone())
+                }
                 Way::Relayed { .. } => None,
             };
             let fd = match &self.way { Way::Relayed { fd, .. } => fd.as_raw_fd(), _ => sock.as_ref().unwrap().as_raw_fd() };
-            if next > now { wait(&[fd, self.wake.0.as_raw_fd()], (next - now).min(1_000_000)); }
+            if next > now { wait(&[fd, self.wake.0.as_raw_fd()], (next - now).min(most)); }
             while unsafe { libc::read(self.wake.0.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
             let mut c = self.core();
             // Not for ever: what is received has to be answered too.
@@ -249,6 +256,8 @@ impl Again {
         *self = Again { at: std::time::Instant::now(), wait: (self.wait * 2).min(60) };
         true
     }
+    /// Until `now` says yes.
+    fn left(&self) -> Us { (self.wait * 1_000_000).saturating_sub(self.at.elapsed().as_micros() as Us) }
 }
 
 /// These threads carry the mouse and the pictures.
