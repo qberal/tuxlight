@@ -19,7 +19,13 @@ def preview(label, id, want=True):
     if png: open(f"{OUT}/apercu-{label}.png", "wb").write(png)
     check("apercu " + label, (size is not None and size[0] == 480 and abs(size[1] / 480 - w["h"] / w["w"]) < .02) if want else a is None, (size, f"{len(png) // 1024} Kio, {(time.monotonic() - t) * 1000:.0f} ms"))
 preview("visible", w["id"])
-h.json(minimize=w["id"], on=True); h.wait(lambda: h.windows[0]["minimized"]); time.sleep(.3); preview("reduite", w["id"]); h.json(minimize=w["id"], on=False)
+h.key(30); time.sleep(.3); preview("apres une frappe", w["id"])   # it has the keyboard until it is minimized
+t = time.monotonic(); [h.json(preview=[12345, w["id"]], width=480) for _ in range(9)]; h.key(48); time.sleep(.3); h.json(preview=[w["id"]], width=480); time.sleep(1.5); n = len([1 for x, o in h.said if "preview" in o and x >= t]); check("apercus demandes d'un coup", 1 <= n <= 4, n)
+h.json(minimize=w["id"], on=True); h.wait(lambda: h.windows[0]["minimized"]); time.sleep(.3); preview("reduite", w["id"])
+# The same picture is not sent twice to the same Mac app; another one, or this one after a while, gets it.
+preview("inchangee", w["id"], False); one, h = h, Host(); h.wait(lambda: h.windows and h.heard("ready"), 8); preview("autre app du Mac", w["id"]); h.close(); h = one
+time.sleep(10.5); preview("lanceur rouvert", w["id"])
+h.json(minimize=w["id"], on=False); h.wait(lambda: not h.windows[0]["minimized"]); time.sleep(.6); preview("revenue", w["id"])
 preview("inconnue", 12345, False)
 t = time.monotonic(); h.json(apps=True); a = h.heard("apps"); ids = [x["id"] for x in a["apps"]]; h.json(icons=ids)
 small = lambda: {o["small"]: len(o["png"]) for _, o in h.said if "small" in o}
