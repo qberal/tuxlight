@@ -237,16 +237,23 @@ final class Mirror: RemoteView, NSWindowDelegate {
 
     /// The connection is gone: the window stays with its last picture, and says so if that lasts.
     func suspend() {
-        live = false; releaseButtons(); wanted = nil; goal = nil; held = []; waitingFocus = false; adopting = nil
+        paused = live; live = false; releaseButtons(); wanted = nil; goal = nil; held = []; waitingFocus = false; adopting = nil
         later(1.5) { $0.explain() }
     }
     func explain() { if !live, shown { cloak(frameSize_ == .zero ? .opening : .away, app.trouble ?? "Reconnexion à \(host)…") } }
     /// Another stream: the connection is back, or the PC's screen has another density. The window keeps its size, the PC follows.
     func revive(_ i: RemoteWindow, _ sid: UInt32, density: CGFloat) {
         releaseButtons(); forget(); self.sid = sid; self.density = density; info = i; live = false; asked = 0; passed = 0; adopting = nil
-        film()
-        if shown, isTop, info.resizable, info.full != true { wanted = nil; if size != bounds.size { sent = .zero; ask(bounds.size) } }
+        film(); keepSize()
         later(1.5) { $0.explain() }
+    }
+    private func keepSize() { if shown, isTop, info.resizable, info.full != true { wanted = nil; if size != bounds.size { sent = .zero; ask(bounds.size) } } }
+    private var paused = false
+    /// It was only the network: the same stream goes on. Another window may have come to the front meanwhile.
+    func resume() {
+        guard paused else { return }
+        paused = false; live = true; if veil?.look == .away { uncloak() }
+        keepSize(); if window_.isKeyWindow, !info.focus { focusRemote() }
     }
     private var failures = 0
     /// The PC stopped filming it although it is still there.

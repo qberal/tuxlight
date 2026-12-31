@@ -19,7 +19,7 @@ What the README does not say: how it is put together, and what cost hours to fin
 
 ## The network
 
-SSH makes the connection and gives each end an address and two new keys (AES-256-GCM, one per direction). The Mac calls the PC over UDP, and as soon as packets go both ways everything moves there. SSH stays beside it: when UDP says nothing for 5 s (3.5 s if SSH is dead as well) the session goes on through SSH, and back to UDP as soon as that works.
+SSH makes the connection and gives each end an address and two new keys (AES-256-GCM, one per direction). The Mac calls the PC over UDP, and as soon as packets go both ways everything moves there. SSH stays beside it: when UDP says nothing for 5 s (3.5 s if SSH is dead as well) the session goes on through SSH, and back to UDP as soon as that works. When SSH does not get through either (asked through the shared connection only: no login, not a line in the PC's journal), it is kept and goes on by itself when the network is back; its windows say so, and what a hand does in them meanwhile is lost, except letting go. A PC that has forgotten it, or that nobody heard for 2 h, gets a new one.
 
 - **Pictures** are cut into packets of 1,200 bytes with repair packets (Reed-Solomon) according to the losses measured. A loss is repaired without waiting for a round trip; otherwise only the missing piece is sent again. A picture only waits for those it depends on.
 - **Keys and mouse** always go first, are never held back, and are repeated on their own when the PC is far.

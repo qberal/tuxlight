@@ -1,10 +1,11 @@
-import Foundation
+import AppKit
 
 // MARK: - SSH link
 
 final class Link {
     var onMessage: ((UInt8, UInt32, Data) -> Void)?   // called on the reader thread
     var onClose: (() -> Void)?                        // called on the main thread
+    var onAway: ((Bool) -> Void)?                     // same; nothing goes through, not even SSH: the session waits for the network
     private var process: Process?
     private var out: Int32 = -1
     static let socket = NSHomeDirectory() + "/Library/Caches/Tuxlight/\(host)\(channel).ssh"
@@ -33,7 +34,8 @@ final class Link {
     private let writer = DispatchQueue(label: "tuxlight.write", qos: .userInteractive)
     /// The writer may be stuck in a dead SSH: what the others need to know has its own lock.
     private let lock = NSLock()
-    private var way: Way?, ended = false
+    private var way: Way?, ended = false, waits = false
+    var away: Bool { locked { waits } }
     private func locked<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
 
     /// UDP, once SSH has introduced the two ends (see ../net). SSH stays open beside it, and is what is left when nothing else goes through.
@@ -79,6 +81,7 @@ final class Link {
                 way.lock.lock()
                 if !way.open { way.held.append((kind, sid, d)); return way.lock.unlock() }
                 way.lock.unlock()
+                if link.away { DispatchQueue.main.async { link.wait(false) } }
                 link.onMessage?(kind, sid, d)
             }
         }, c) else { return log("UDP: no way to the PC") }
@@ -155,7 +158,7 @@ final class Link {
     private func leave(_ v: Way?) -> Bool {
         lock.lock()
         guard !ended, v == nil || way === v else { lock.unlock(); return false }
-        ended = true; let w = way; way = nil
+        ended = true; waits = false; let w = way; way = nil
         lock.unlock()
         if let w { close(w) }
         return true
@@ -163,17 +166,61 @@ final class Link {
     /// SSH notices by itself that nothing comes any more; for UDP we do.
     private func watch(_ p: Process) {
         guard p === process, !locked({ ended }) else { return }
+        var soon = false
         if let v = locked({ way?.up == true ? way : nil }) {
-            let s = v.state.silent / 1e6
-            if s < 1, Link.failures > 0 { Link.failures = 0 }
+            let s = v.state.silent / 1e6, yes = Link.answered, asked = yes < min(s, 5)
+            if s < 1 { wait(false); if Link.failures > 0 { Link.failures = 0 } }
             // Without SSH beside it the other end may be gone as well: it says something every second.
-            if s > (p.isRunning ? 5 : 3.5) {
-                // Where it stops working again and again, SSH alone.
-                if p.isRunning { Link.failures += 1; if Link.failures > 2 { Link.avoid = ProcessInfo.processInfo.systemUptime + 600; Link.failures = 0 } }
-                return end("nothing from the PC for \(Int(s)) s", v)
+            let most = p.isRunning ? 5 : 3.5
+            if s > most || away {
+                // Another session only once SSH gets through where UDP does not, tried again for a second since. When both are dead it would not get through
+                // either, and it needs a login that a locked Mac refuses: this one goes on by itself when the network is back.
+                if asked && yes > 1 || !Link.shares {
+                    // Where it stops working again and again, SSH alone.
+                    if p.isRunning { Link.failures += 1; if Link.failures > 2 { Link.avoid = ProcessInfo.processInfo.systemUptime + 600; Link.failures = 0 } }
+                    return end("nothing from the PC for \(Int(s)) s", v)
+                }
+                wait(true)
             }
+            if asked { send("P") { $0.put(nowMicros()) } } else if s > most - 2 || away { Link.ask() }
+            soon = asked || (away ? !FileManager.default.fileExists(atPath: Link.socket) : s > 1)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.watch(p) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (soon ? 0.25 : 1)) { [weak self] in self?.watch(p) }
+    }
+    private func wait(_ on: Bool) {
+        guard locked({ let new = waits != on && !ended; if new { waits = on }; return new }) else { return }
+        log(on ? "nothing goes through, the session waits for the network" : "the network is back"); onAway?(on)
+    }
+    /// The PC did not answer when it was called 2.5 s ago, after a sleep or on another network. `old`: how long ago it last did, the sleep
+    /// included. After 2 h its kernel gives up a silent SSH connection, and the session with it.
+    func doubt(_ old: Duration, online: Bool) {
+        let yes = Link.answered, alone = state == nil || !Link.shares, over = alone || old > .seconds(7200)
+        // Without a network the shared connection may still be good once there is one, and another needs a login.
+        if Link.master != nil, alone || yes > 2.5 && (over || online) { Link.renewMaster() }
+        if over || yes > 1 && yes < 2.5 { stop() } else { wait(true); Link.ask() }
+    }
+
+    /// Somebody holds the shared connection, and makes it again when it breaks.
+    private static var shares: Bool { master != nil || onlyApp != nil && !quiet && !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty }
+    /// How long ago SSH got through, for every app: the age of this file, or of the shared connection.
+    private static let answer = socket + "-answer"
+    static var answered: Double {
+        func age(_ f: String) -> Double { var s = stat(); return lstat(f, &s) == 0 && (f == socket || s.st_size > 0) ? Date().timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) - Double(s.st_mtimespec.tv_nsec) / 1e9 : .infinity }
+        return min(age(answer), age(socket))
+    }
+    /// Does SSH get through? Only through the shared connection (no way of its own: ProxyCommand), so without a login: nothing to sign or to touch, not a line in
+    /// the journal of the PC. One app asks for all of them.
+    static func ask() {
+        guard FileManager.default.fileExists(atPath: socket) else { return }
+        let f = Darwin.open(answer, O_RDWR | O_CREAT | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600); guard f >= 0 else { return }
+        let q = Process(), e = Pipe(); q.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        q.arguments = ["-T", "-n", "-S", socket, "-o", "ControlMaster=no", "-o", "ProxyCommand=false"] + options + [host, "true"]; q.standardOutput = FileHandle.nullDevice; q.standardError = e
+        q.terminationHandler = { q in
+            // Refused: more programs than one connection takes, but the PC said so.
+            if q.terminationStatus == 0 || String(decoding: e.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains("refused by peer") { pwrite(f, "1", 1, 0) }
+            Darwin.close(f)
+        }
+        do { try q.run() } catch { Darwin.close(f) }
     }
 
     func stop() {
@@ -197,7 +244,7 @@ final class Link {
 
     /// A message for reader.rs on the PC.
     func tell(_ o: [String: Any]) {
-        guard let d = try? JSONSerialization.data(withJSONObject: o) else { return }
+        guard let d = try? JSONSerialization.data(withJSONObject: o), !away || o["launch"] == nil && o["type"] == nil && o["overview"] == nil else { return }
         if dumpDir != nil { log("tell \(String(decoding: d, as: UTF8.self))") }
         send("J") { $0.append(d) }
     }
@@ -205,6 +252,8 @@ final class Link {
     func send(_ type: Character, _ sid: UInt32 = 0, _ build: (inout Data) -> Void = { _ in }) {
         var body = Data(); build(&body)
         if dumpDir != nil, "MBKAFR".contains(type) { log("send \(type) \(sid) \(body.map { String(format: "%02x", $0) }.joined())") }
+        // What a hand does in a window that says it is away is lost, as without a connection; except letting go of a key or a button.
+        if away, "MAFQlU".contains(type) || "KBd".contains(type) && body.last != 0 { return }
         writer.async { [self] in
             guard let v = locked({ way?.up == true ? way : nil }) else {
                 var m = Data(); m.put(UInt32(body.count)); m.put(type.asciiValue!); m.put(sid); m.append(body)
