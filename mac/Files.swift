@@ -58,6 +58,8 @@ final class Files {
     private func mount() {
         if Files.mounted { Files.unmount(dead: true) }   // from a run that ended badly
         do { try FileManager.default.createDirectory(atPath: Files.folder, withIntermediateDirectories: true) } catch { return log("files: \(error.localizedDescription)") }
+        // In a large folder macOS asks one thing for every file: Tuxlight answers that itself (net/src/files.rs).
+        let near = self.socket + "+", socket = tuxlight_files(near, self.socket) ? near : self.socket
         // soft and deadtimeout: a PC that disappears gives an error, never a frozen Finder.
         let how = "vers=3,proto=ticotsord,port=\(socket),mountport=\(socket),soft,intr,locallocks,rsize=262144,wsize=262144,readahead=16,rdirplus,acregmin=1,acregmax=10,acdirmin=1,acdirmax=5,retrycnt=0,timeo=100,retrans=2,deadtimeout=20"
         let r = Files.run("/sbin/mount_nfs", ["-o", how, "<\(socket)>:/\(host)", Files.folder])

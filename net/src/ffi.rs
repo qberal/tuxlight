@@ -1,6 +1,6 @@
 //! For Swift. See mac/net.h.
 
-use crate::{core::Event, wire::{State, Wire, from_hex, relay}};
+use crate::{core::Event, files, wire::{State, Wire, from_hex, relay}};
 use std::{ffi::{CStr, c_char, c_void}, net::{SocketAddr, ToSocketAddrs}, sync::Arc};
 
 type Heard = extern "C" fn(*mut c_void, u8, u32, *const u8, usize);
@@ -50,6 +50,9 @@ pub unsafe extern "C" fn tuxlight_trouble(w: *const Wire, out: *mut u8, n: usize
 pub unsafe extern "C" fn tuxlight_close(w: *const Wire) { unsafe { &*w }.close(); }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_relay(path: *const c_char) -> bool { unsafe { text(path) }.is_some_and(|p| relay::start(p).is_ok()) }
+/// See files.rs. False: `to` has to do without.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tuxlight_files(path: *const c_char, to: *const c_char) -> bool { unsafe { text(path).zip(text(to)) }.is_some_and(|(p, t)| files::start(p, t).is_ok()) }
 /// After that the pointer means nothing any more.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_free(w: *const Wire) { drop(unsafe { Arc::from_raw(w) }); }

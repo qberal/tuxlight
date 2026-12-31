@@ -15,3 +15,4 @@ void tuxlight_trouble(const void *wire, uint8_t *text, size_t room);
 void tuxlight_close(const void *wire);
 void tuxlight_free(const void *wire);
 bool tuxlight_relay(const char *path);
+bool tuxlight_files(const char *path, const char *to);

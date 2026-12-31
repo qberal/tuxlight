@@ -69,7 +69,7 @@ fn socket(port: u16) -> std::io::Result<UdpSocket> {
     set(fd, libc::SOL_SOCKET, 0x1116 /* SO_NET_SERVICE_TYPE */, 3 /* interactive video */);
     Ok(s)
 }
-fn set(fd: RawFd, level: i32, name: i32, value: i32) -> bool { unsafe { libc::setsockopt(fd, level, name, (&raw const value).cast(), 4) == 0 } }
+pub(crate) fn set(fd: RawFd, level: i32, name: i32, value: i32) -> bool { unsafe { libc::setsockopt(fd, level, name, (&raw const value).cast(), 4) == 0 } }
 
 fn pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
     let mut f = [0; 2];
