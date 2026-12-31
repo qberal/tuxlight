@@ -68,6 +68,8 @@ impl Out {
     fn arrived(&mut self, a: u64, b: u64) {
         self.lost.cut(a, b);
         self.acked.add(a.max(self.base), b);
+        // `sent` may have been taken back, and then held by what was on its way (see `transmit`): never behind what has arrived.
+        if let Some((_, b)) = self.acked.first().filter(|s| s.0 <= self.base) { self.sent = self.sent.max(b); }
         while let Some((a, b)) = self.acked.first().filter(|s| s.0 <= self.base) { self.acked.0.remove(&a); self.data.drain(..(b - self.base) as usize); self.base = b; }
     }
     fn gone(&mut self, a: u64, b: u64) {
