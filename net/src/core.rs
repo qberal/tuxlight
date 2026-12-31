@@ -68,6 +68,8 @@ impl Out {
     fn arrived(&mut self, a: u64, b: u64) {
         self.lost.cut(a, b);
         self.acked.add(a.max(self.base), b);
+        // `sent` may have been taken back, and then held by what was on its way (see `transmit`): never behind what has arrived.
+        if let Some((_, b)) = self.acked.first().filter(|s| s.0 <= self.base) { self.sent = self.sent.max(b); }
         while let Some((a, b)) = self.acked.first().filter(|s| s.0 <= self.base) { self.acked.0.remove(&a); self.data.drain(..(b - self.base) as usize); self.base = b; }
     }
     fn gone(&mut self, a: u64, b: u64) {
@@ -258,7 +260,9 @@ impl Core {
             let l = &mut self.lanes[0];
             let fresh = l.end() - l.sent;
             if l.sent > l.base && l.end() - l.base <= 500 && fresh > 0 && fresh < 200 || echo && l.end() - l.base <= 1000 { l.lost.0.clear(); l.sent = l.base; }
-            while l.waiting() && p.len() + 12 + 32 < 8 + ROOM && self.pace.inflight < 4 << 20 {
+            // Nobody answers: a key tells the other end that the line is back, however much was on its way.
+            let room = self.pace.inflight < 4 << 20 || self.tries > 0 && fresh < 1000;
+            while l.waiting() && p.len() + 12 + 32 < 8 + ROOM && room {
                 let Some((a, b)) = l.next(8 + ROOM - p.len() - 12) else { break };
                 Self::write_lane(l, 0, a, b, &mut p);
                 what.push(What::Lane(0, a, b));
