@@ -84,7 +84,9 @@ mod tests {
                 let (pc, port) = Wire::serve(&k, |_| {}).unwrap();
                 let (tx, rx) = mpsc::channel();
                 let (found, wait) = mpsc::channel();
-                let known = format!("pc.local:{port} 127.0.0.1:{}", if told_right { port } else { 47899 });
+                // Ours, and it never answers.
+                let silent = (47900..48900).find_map(|p| std::net::UdpSocket::bind(("127.0.0.1", p)).ok()).unwrap();
+                let known = format!("pc.local:{port} 127.0.0.1:{}", if told_right { port } else { silent.local_addr().unwrap().port() });
                 let t = Instant::now();
                 let mac = call(&known, move |_| wait.recv_timeout(Duration::from_secs(20)).into_iter().collect(), &k, relayed.then_some(path.as_str()), move |e| { let _ = tx.send(e); }).unwrap();
                 assert!(t.elapsed() < Duration::from_secs(5));
@@ -116,6 +118,6 @@ mod tests {
         // More than once: on a busy Mac even that may take 0.1 s.
         assert!((0..5).any(|_| way(true, 0)));
         assert!(way(false, 300));
-        assert!(call("pc.local:47899", |_| vec![], &keys(), None, |_| {}).is_none());
+        assert!(call("pc.local:1", |_| vec![], &keys(), None, |_| {}).is_none());
     }
 }
