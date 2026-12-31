@@ -32,3 +32,7 @@ On the real session: `tests/live.sh [restart] [modes]` starts the installed app 
 - `TLT_EXTRA="uuid uuid"` also loads other extensions of the PC.
 - No more than three GNOMEs at once, or the delays the tests expect do not hold. Some suites fail on a busy PC and pass alone.
 - `test_open` fails when the account has no inotify watches left (128 by default): stop the lasting session. For the same reason the buttons of a GNOME program may stay on the right: the settings of the isolated GNOME are a file that programs watch.
+
+## Making a release
+
+`./release.sh` builds the last commit, the PC side in a bare Ubuntu 24.04 (Docker), and writes `out/release/tuxlight.tar.gz`. It stops if a path of this Mac or the name of the PC is left in a file.

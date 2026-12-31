@@ -21,7 +21,8 @@ stop() { for p in $(ours); do kill "$p"; done; for i in $(seq 80); do [ -z "$(ou
 
 if [ $UNINSTALL = 1 ]; then
   stop; "$APP/Contents/MacOS/Tuxlight" --not-at-login || true
-  ssh "$HOST" "~/.local/bin/tuxlight extension off; ~/.local/bin/tuxlight launchers remove; rm -f ~/.local/share/applications/tuxlight-open.desktop; grep -qs '^# Tuxlight' ~/.config/ubuntu-mimeapps.list && rm ~/.config/ubuntu-mimeapps.list; rm -rf $EXT ~/.local/bin/tuxlight ~/.local/share/tuxlight; systemctl --user set-property --runtime org.gnome.Shell@wayland.service MemorySwapMax=infinity; for u in pipewire pipewire-pulse wireplumber; do systemctl --user set-property --runtime \$u.service MemorySwapMax=infinity; done"
+  ssh "$HOST" "~/.local/bin/tuxlight extension off; ~/.local/bin/tuxlight launchers remove; rm -f ~/.local/share/applications/tuxlight-open.desktop; grep -qs '^# Tuxlight' ~/.config/ubuntu-mimeapps.list && rm ~/.config/ubuntu-mimeapps.list; rm -rf $EXT ~/.local/bin/tuxlight ~/.local/share/tuxlight; systemctl --user set-property --runtime org.gnome.Shell@wayland.service MemorySwapMax=infinity 2>/dev/null; for u in pipewire pipewire-pulse wireplumber; do systemctl --user set-property --runtime \$u.service MemorySwapMax=infinity; done 2>/dev/null; true" \
+    || echo "$HOST does not answer: its side stays, do this again when it does"
   # -x: never into a mounted disk, which would be the files of the PC.
   rm -rfx "$APP" ~/Library/Caches/Tuxlight ~/Library/Logs/Tuxlight.log; rmdir "$HOME/$HOST" 2>/dev/null || true
   defaults delete io.github.qberal.tuxlight programs 2>/dev/null || true
