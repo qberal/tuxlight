@@ -2,7 +2,7 @@
 
 use crate::log;
 use serde_json::{Value as Json, json};
-use std::{collections::BTreeSet, ffi::OsString, fs, io::{self, Write}, os::unix::ffi::OsStringExt, path::{Component, Path, PathBuf}, process::Command};
+use std::{collections::BTreeSet, ffi::OsString, fs, io::{self, Write}, os::unix::ffi::OsStringExt, path::{Component, Path, PathBuf}, process::Command, time::{Duration, Instant}};
 use unicode_normalization::UnicodeNormalization;
 
 fn folder() -> PathBuf {
@@ -54,6 +54,15 @@ pub fn seen(p: &Path) -> Option<String> {
     Some(to.strip_prefix(&home).ok()?.to_str()?.to_string())
 }
 
+/// Something dragged, by its whole path when it is not in the home folder: `send` takes it from where it is. A program may have made
+/// a file in /tmp for this drag, and remove it before the Mac asks: that one is copied.
+fn held(p: &Path) -> Option<String> {
+    if (p.starts_with(crate::apps::home()) || p.starts_with(std::env::temp_dir())) && let Some(s) = seen(p) { return Some(s); }
+    let m = fs::metadata(p).ok().filter(|m| m.is_file() || m.is_dir() && p.file_name().is_some())?;
+    fs::File::open(p).map_err(|e| log!("a file cannot be read: {e}")).ok()?;   // the others would not come either
+    Some(p.to_str()?.to_string() + if m.is_dir() { "/" } else { "" })
+}
+
 /// A new folder for files that only pass by here on their way to the Mac. Those of the day before go away.
 pub fn passing() -> io::Result<PathBuf> {
     let all = crate::apps::home().join(".cache/tuxlight/vers-le-mac");
@@ -71,20 +80,21 @@ pub fn dragged(told: &str) -> Json {
     let (mut files, mut urls) = (vec![], vec![]);
     if let Some(f) = o["file"].as_str() { files.extend(seen(Path::new(f))); }   // a picture of a web page
     for l in get("text/uri-list").lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        if l.starts_with("file:") { files.extend(path_of(l).and_then(|p| seen(&p))) } else { urls.push(l.to_string()) }
+        if l.starts_with("file:") { files.extend(path_of(l).and_then(|p| held(&p))) } else { urls.push(l.to_string()) }
     }
     if urls.is_empty() && let Some(u) = get("text/x-moz-url").lines().next() && u.contains("://") && !u.starts_with("file:") { urls.push(u.trim_matches('\0').to_string()); }
     let text = Some(get("text/plain;charset=utf-8")).filter(|t| !t.is_empty()).unwrap_or_else(|| get("text/plain"));
-    let size: Option<u64> = files.iter().map(|f| weight(&real(f), &mut 5000)).sum();
+    let until = Instant::now() + Duration::from_millis(500);
+    let size: Option<u64> = files.iter().map(|f| weight(&real(f), &mut 5000, until)).sum();
     if files.is_empty() && urls.is_empty() && text.is_empty() { json!({}) } else { json!({"files": files, "urls": urls, "text": text, "size": size}) }
 }
 
-/// None: too many files to tell while the mouse is moving.
-fn weight(p: &Path, left: &mut u32) -> Option<u64> {
-    *left = left.checked_sub(1)?;
+/// None: too many files, or too slow a disk, to tell while the mouse is moving.
+fn weight(p: &Path, left: &mut u32, until: Instant) -> Option<u64> {
+    *left = left.checked_sub(1).filter(|_| Instant::now() < until)?;
     let Ok(m) = fs::metadata(p) else { return Some(0) };
     if !m.is_dir() { return Some(m.len()); }
-    fs::read_dir(p).into_iter().flatten().flatten().filter(|e| !e.path().is_symlink()).map(|e| weight(&e.path(), left)).sum()
+    fs::read_dir(p).into_iter().flatten().flatten().filter(|e| !e.path().is_symlink()).map(|e| weight(&e.path(), left, until)).sum()
 }
 
 /// Files for the Mac, as an archive: <place in the list>/<name>. The list of their paths comes in as JSON.
