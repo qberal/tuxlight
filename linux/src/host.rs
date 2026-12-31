@@ -43,6 +43,7 @@ struct Tables {
     nodes: HashMap<String, u32>, // stream path -> PipeWire node
     margins: HashMap<u64, (Margins, i32)>, // window -> shadow, process
     windows: Vec<Window>,
+    told: Vec<serde_json::Value>, // the last list, see `known`
     sound: Option<(String, HashSet<i32>)>, // the program the Mac listens to
     looked: HashSet<i32>, // processes already looked at for `tell_bars`
     pointer: (i32, i32),
@@ -231,9 +232,21 @@ impl Host {
         }
         if TRACE.load(Relaxed) { log!("{} list {}", now_us() / 1000 % 100000, self.tables().windows.iter().filter(|w| w.focus).map(|w| format!("{}x{}", w.w, w.h)).collect::<String>()); }
         self.tell_bars();
+        if self.known(&json) { return; }
         send(b'W', 0, &[json.as_bytes()]);
         self.route_sound();
         if let Some(r) = reader { let _ = r.send(reader::Order::Windows(json)); }
+    }
+
+    /// Nothing in that list is new for a small app of the Mac: only titles of other programs have changed, and it does not show them.
+    fn known(&self, json: &str) -> bool {
+        let Some(only) = reader::ONLY.get() else { return false };
+        let mut list: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+        for w in &mut list { if w["parent"] == 0 && w["appId"] != only.as_str() { w["title"].take(); } }
+        let mut t = self.tables();
+        let same = t.told == list;
+        t.told = list;
+        same
     }
 
     /// The programs whose title bars are drawn by Qt, before their windows: the Mac puts its own bar instead.

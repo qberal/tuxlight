@@ -25,6 +25,23 @@ t = time.monotonic(); h.json(apps=True); a = h.heard("apps"); ids = [x["id"] for
 small = lambda: {o["small"]: len(o["png"]) for _, o in h.said if "small" in o}
 h.wait(lambda: len(small()) >= len(ids) - 3, 6); check("petites icones", len(small()) >= .85 * len(ids), f"{len(small())}/{len(ids)} en {time.monotonic() - t:.1f} s, {sum(small().values()) // 1024} Kio, sans : {sorted(set(ids) - set(small()))}")
 
+# A title that never stops changing: few lists, none for the Mac apps of the other programs; anything else is told at once.
+spin = subprocess.Popen(["python3", "-c", """import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk, GLib
+GLib.set_prgname('tourne'); w = Gtk.Window(title='0'); w.show_all(); t = GLib.timeout_add(16, lambda: w.set_title(str(int(w.get_title()) + 1)) or True)
+GLib.unix_signal_add(0, 10, lambda: GLib.source_remove(t) and w.set_title('-1')); Gtk.main()"""])
+v = h.wait(lambda: next((x for x in h.windows if x["wmClass"] == "tourne"), None), 8); title = lambda: next((int(x["title"]) for x in h.windows if x["id"] == v["id"]), 0)
+g = Host(); g.wait(lambda: g.windows and g.heard("ready"), 8); g.json(only=w["appId"]); time.sleep(.5)
+def lists(m, sec):
+    end, last, n = time.monotonic() + sec, m.windows, 0
+    while time.monotonic() < end: n += m.windows is not last; last = m.windows; time.sleep(.002)
+    return n
+one = title(); n = lists(h, 2); check("titre qui tourne : peu de listes", 4 <= n <= 10 and title() > one + 60, f"{n} listes en 2 s, titre {one} -> {title()}")
+n = lists(g, 1); check("titre qui tourne : rien pour l'app d'un autre programme", n == 0, f"{n} listes en 1 s")
+for on in (True, False):
+    t = time.monotonic(); h.json(minimize=w["id"], on=on); told = [m.wait(lambda: next(x for x in m.windows if x["id"] == w["id"])["minimized"] == on, 2) for m in (h, g)]; check("titre qui tourne : reduite dite aussitot" if on else "titre qui tourne : revenue dite aussitot", all(told) and time.monotonic() - t < .15, f"{(time.monotonic() - t) * 1000:.0f} ms"); time.sleep(.3)
+t = time.monotonic(); spin.send_signal(10); check("titre qui tourne : le dernier arrive", h.wait(lambda: title() == -1, 2) and time.monotonic() - t < .4, f"{(time.monotonic() - t) * 1000:.0f} ms")
+g.close(); spin.terminate(); h.wait(lambda: not any(x["id"] == v["id"] for x in h.windows))
+
 sounds = []; read = h.said; before = default()
 real = subprocess.Popen(["python3", ROOT + "/tests/player.py", T]); j = h.wait(lambda: next((x for x in h.windows if x["title"] == "Joueur"), None), 8); player = h.wait(lambda: os.path.exists(T + "/pid") and open(T + "/pid").read(), 5)
 h.wait(lambda: linked(player), 3); check("son : sur le PC au depart", linked(player) == [before], linked(player))

@@ -28,6 +28,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - **Rate**: measured on what arrives, as BBR does. A lost or a late packet says nothing, a radio makes some all the time. A queue that stays although less is sent is not ours (`Pace::calm`): without that the rate fell to nothing on a network that trembles.
 - **Probes** (`Pace::probing`): coarser pictures do not fill the line, so what is measured on them stays low. As long as finer pictures are wished for, one round trip is filled up to twice the known rate; after a failure, 4 to 60 s of patience.
 - **Quality** (`capture::Fine`): the quality step of FFmpeg is changed before each picture, in its private fields (`gpu::quality`, found by their values; a fixed quality otherwise). 9 steps are half the bytes, without a key picture nor a new encoder. Very slow networks get the picture at half its size, in a corner of the same encoder. Do not use regions of interest: with a fixed quality Intel's driver does not write them in the stream and the Mac decodes garbage.
+- **The list of windows** goes whole each time. When only titles change it leaves four times a second at most (`_retitled` in the extension), and not at all to the small apps of other programs (`Host::known`): what they know of those titles may be old.
 - macOS asks once per app for the local network: the packets of the small apps go through Tuxlight itself (`relay`).
 - `defaults write io.github.qberal.tuxlight udp -bool false`: SSH alone.
 
