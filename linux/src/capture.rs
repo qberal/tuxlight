@@ -397,6 +397,8 @@ pub fn run(rx: pw::channel::Receiver<Cmd>, ready: mpsc::Sender<bool>) {
         Ok(x) => x,
         Err(e) => { log!("cannot reach PipeWire: {e}"); let _ = ready.send(false); return; }
     };
+    // Restarted, or crashed: nothing comes through this connection any more, and what is opened stays empty. Mac or `screen`, another process is started.
+    let _gone = core.add_listener_local().error(|id, _, r, _| if id == 0 && r == -libc::EPIPE { log!("PipeWire is gone"); proto::close(); crate::open::end(); unsafe { libc::_exit(0) } }).register();
     let (open, sound) = (std::cell::RefCell::new(HashMap::<u32, Open>::new()), Sound::new(core.clone()));
     let mic = Mic::new(core.clone());
     let quit = l.clone();
