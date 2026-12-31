@@ -4,7 +4,7 @@ import AppKit
 
 /// The home folder of the PC, as a disk of the Mac: ~/<name of the PC>, and in the sidebar of the Finder. macOS mounts it by itself (NFS)
 /// from a socket that only this user can open, which SSH carries to linux/src/share.rs. It has its own connection: copying
-/// a large file must not delay the windows.
+/// a large file must not delay the windows. What is dragged goes through it too (`Copies`).
 final class Files {
     static let folder = NSHomeDirectory() + (channel.isEmpty ? "/\(host)" : "/Library/Caches/Tuxlight/files\(channel)")
     private let socket = NSHomeDirectory() + "/Library/Caches/Tuxlight/\(host)\(channel).files"
@@ -18,7 +18,7 @@ final class Files {
 
     var on: Bool {
         get { shared.object(forKey: "files") as? Bool ?? true }
-        set { shared.set(newValue, forKey: "files"); if newValue { start() } else { stop() } }
+        set { shared.set(newValue, forKey: "files"); if newValue { start() } else { stop(quitting: false) } }
     }
 
     /// Connected to the PC: the disk comes too, and comes back when its own connection drops.
@@ -41,6 +41,10 @@ final class Files {
             let d = h.availableData
             if d.isEmpty { h.readabilityHandler = nil } else { log("files: \(String(decoding: d.prefix(300), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))") }
         }
+        // The drags share it.
+        Copies.forget()
+        p.environment = ProcessInfo.processInfo.environment.merging(["TL_COPIES": Copies.own]) { $1 }
+        p.arguments![1] = script.replacingOccurrences(of: "-o ControlMaster=no -S none", with: #"-M -S "$TL_COPIES" -o ControlPersist=no"#)
         p.terminationHandler = { [weak self] p in DispatchQueue.main.async { self?.ended(p.terminationStatus) } }
         o.fileHandleForReading.readabilityHandler = { [weak self] h in
             let d = h.availableData
@@ -63,7 +67,7 @@ final class Files {
         let r = Files.run("/sbin/mount_nfs", ["-o", how, "<\(socket)>:/\(host)", Files.folder])
         DispatchQueue.main.async { [self] in
             ready = r == 0; log(r == 0 ? "files: \(host) is in the Finder" : "files: mount failed (\(r))")
-            if r == 0 { retry = 5 } else { rmdir(Files.folder); process?.terminate() }
+            if r == 0 { retry = 5 } else { rmdir(Files.folder); leave() }
         }
     }
     @discardableResult private static func run(_ tool: String, _ a: [String], within s: Double = 25) -> Int32 {
@@ -81,7 +85,7 @@ final class Files {
     }
 
     private func ended(_ status: Int32) {
-        process = nil; input = nil; ready = false
+        process = nil; input = nil; ready = false; Copies.forget()
         work.async { Files.unmount(dead: true) }
         guard wanted, on else { return }
         // The Mac is locked, for instance: its key does not answer. Later then, more and more rarely.
@@ -89,10 +93,18 @@ final class Files {
         DispatchQueue.main.asyncAfter(deadline: .now() + retry) { [self] in connect() }
         retry = min(retry * 2, 120)
     }
-    func stop() {
+    func stop(quitting: Bool = true) {
         wanted = false; ready = false
         work.sync { Files.unmount() }
-        try? input?.fileHandleForWriting.close(); process?.terminate()
+        if quitting { process?.terminate() } else { leave() }
+    }
+    /// Nothing new goes through the connection; it ends by itself after the last of the copies.
+    private func leave() { Files.run("/usr/bin/ssh", ["-S", Copies.own, "-O", "stop", host], within: 2); try? input?.fileHandleForWriting.close() }
+    /// The network may have changed, and SSH takes 15 s to notice: until then the drags go through the shared connection, which is new.
+    func doubt() {
+        guard let p = process else { return }
+        let aside = Copies.own + "-"; rename(Copies.own, aside)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in if self?.process === p { rename(aside, Copies.own) } }
     }
     /// Those of the Mac, and those that are on the PC already, by their path from its home folder.
     static func split(_ urls: [URL]) -> ([URL], [String]) {
@@ -100,4 +112,11 @@ final class Files {
         return (urls.filter { !$0.path.hasPrefix(root) }, urls.map(\.path).filter { $0.hasPrefix(root) }.map { String($0.dropFirst(root.count)) })
     }
     func show() { if ready { NSWorkspace.shared.open(URL(fileURLWithPath: Files.folder)) } else { NSSound.beep() } }
+}
+
+/// The connection for what is dragged: the one of the folder while it is there. In the shared one a large copy makes a program that opens wait for seconds.
+enum Copies {
+    static let own = NSHomeDirectory() + "/Library/Caches/Tuxlight/\(host)\(channel).cpy"   // not longer than the shared one: there is a limit for sockets
+    static var socket: String { FileManager.default.fileExists(atPath: own) ? own : Link.socket }
+    static func forget() { unlink(own); unlink(own + "-") }
 }

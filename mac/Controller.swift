@@ -455,7 +455,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         link.send("P") { $0.put(nowMicros()) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [self] in
             guard connected, heard < asked else { return }
-            log("no answer from the PC: connecting again"); if separate { Link.renewMaster() }; link.stop()
+            log("no answer from the PC: connecting again"); if separate { Link.renewMaster() }; if filesHere { files.doubt() }; link.stop()
         }
     }
     /// The PC stopped filming a window. It is still there: once more, in the same window.

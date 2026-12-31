@@ -112,6 +112,7 @@ final class Drops {
 
 /// Files on their way to the PC, with a word in the window when it takes time.
 final class Upload {
+    private typealias Link = Copies   // not the connection of the windows
     var done: (([String]?) -> Void)?
     private(set) var running = false
     private weak var view: RemoteView?
@@ -293,6 +294,7 @@ private final class Pill: NSVisualEffectView {
 /// Files of the PC on their way here. macOS lets an app give others the address of a file on a network disk only if the user has
 /// opened that disk to it, and there is one app per program of the PC: so what is dragged out is a file of this Mac.
 final class Fetch {
+    private typealias Link = Copies
     static let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Tuxlight/glisser")
     let paths: [String], size: Int?
     /// Where they are, in the order of the paths.
