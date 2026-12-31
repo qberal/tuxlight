@@ -1,0 +1,7 @@
+{
+  "uuid": "tuxlight@qberal.github.io",
+  "name": "Tuxlight",
+  "description": "Lists and drives windows over D-Bus (org.gnome.Shell /io/github/qberal/Tuxlight) so each one can be shown as a native window on a Mac.",
+  "shell-version": ["46", "47", "48", "49"],
+  "version": 1
+}

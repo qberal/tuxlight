@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><title>Zone</title><body style="margin:0;font:16px sans-serif">
+<!-- Like a web mail: the place to drop only shows once something is dragged over the page. -->
+<p style="margin:20px"><a href="https://exemple.test/page">un lien à prendre</a> <img id=i alt=photo style="vertical-align:middle;margin-left:200px"> <canvas id=c width=120 height=80 hidden></canvas>
+<div id=z style="display:none;position:fixed;inset:120px 0 0 0;background:#cde;font-size:40px;text-align:center;padding-top:100px">Déposer ici</div><pre id=p></pre>
+<script>
+c.getContext('2d').fillRect(0, 0, 120, 80); i.src = c.toDataURL(); let n = 0;
+ondragenter = e => { n++; z.style.display = 'block' }; ondragleave = e => { if (!--n) z.style.display = 'none' };
+ondragover = e => { e.preventDefault(); e.dataTransfer.dropEffect = e.target == z ? 'copy' : 'none' };
+ondrop = e => { e.preventDefault(); n = 0; z.style.display = 'none'; const f = [...e.dataTransfer.files]; document.title = 'Zone reçu ' + (f.length ? f.map(f => f.name + ':' + f.size).join(' ') : e.dataTransfer.getData('text')) + (e.target == z ? '' : ' à côté') };
+</script>

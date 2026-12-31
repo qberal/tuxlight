@@ -1,0 +1,234 @@
+import Foundation
+
+// MARK: - SSH link
+
+final class Link {
+    var onMessage: ((UInt8, UInt32, Data) -> Void)?   // called on the reader thread
+    var onClose: (() -> Void)?                        // called on the main thread
+    private var process: Process?
+    private var out: Int32 = -1
+    static let socket = NSHomeDirectory() + "/Library/Caches/Tuxlight/\(host)\(channel).ssh"
+    private static let options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "Compression=no",
+                                  "-o", "ForwardAgent=no", "-o", "IPQoS=ef", "-c", "aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com"]
+                                  + (option("--ssh")?.split(separator: " ").map(String.init) ?? [])   // tests: through a bad network
+    private static var master: Process?
+
+    /// Tuxlight keeps the shared connection open for the others.
+    static func holdMaster() {
+        try? FileManager.default.createDirectory(atPath: (socket as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard master?.isRunning != true else { return }
+        if FileManager.default.fileExists(atPath: socket) {   // left by a previous run: close it properly
+            let q = Process(); q.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); q.arguments = ["-S", socket, "-O", "exit", host]; q.standardError = FileHandle.nullDevice; q.standardOutput = FileHandle.nullDevice
+            try? q.run(); q.waitUntilExit(); try? FileManager.default.removeItem(atPath: socket)
+        }
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        p.arguments = ["-M", "-N", "-T", "-S", socket] + options + [host]; p.standardInput = FileHandle.nullDevice
+        p.terminationHandler = { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 2) { holdMaster() } }
+        do { try p.run(); master = p } catch { log("ssh: \(error)") }
+    }
+    /// Its connection is dead and SSH has not noticed: a new one, 2 s sooner than by itself.
+    static func renewMaster() { let old = master; old?.terminationHandler = nil; old?.terminate(); master = nil; holdMaster() }
+    static func dropMaster() { master?.terminationHandler = nil; master?.terminate() }
+
+    private let writer = DispatchQueue(label: "tuxlight.write", qos: .userInteractive)
+    /// The writer may be stuck in a dead SSH: what the others need to know has its own lock.
+    private let lock = NSLock()
+    private var way: Way?, ended = false
+    private func locked<T>(_ f: () -> T) -> T { lock.lock(); defer { lock.unlock() }; return f() }
+
+    /// UDP, once SSH has introduced the two ends (see ../net). SSH stays open beside it, and is what is left when nothing else goes through.
+    private final class Way {
+        let wire: UnsafeRawPointer, lock = NSLock()
+        var open = false, held: [(UInt8, UInt32, Data)] = [], up = false, context: UnsafeMutableRawPointer?
+        init(_ w: UnsafeRawPointer) { wire = w }
+        deinit { tuxlight_free(wire) }
+        var state: TuxlightState { tuxlight_state(wire) }
+        var trouble: String { var b = [UInt8](repeating: 0, count: 1000); tuxlight_trouble(wire, &b, b.count); return String(decoding: b.prefix { $0 != 0 }, as: UTF8.self) }
+    }
+    private final class Heard { weak var link: Link?; var way: Way?; let ready = DispatchSemaphore(value: 0); init(_ l: Link) { link = l } }
+    /// What a network did not let through is not tried again for a while.
+    private static var avoid = 0.0, failures = 0
+    /// Where the packets of the small apps go: macOS asks once for each program that talks to the local network.
+    static let relay = socket + "-udp"
+    static func holdRelay() { if !tuxlight_relay(relay) { log("UDP for the apps: no") } }
+
+    private let voice = OpusWriter()   // on the writer's queue
+
+    /// How it goes, for the statistics.
+    var state: TuxlightState? { locked { way.flatMap { $0.up ? $0 : nil } }?.state }
+
+    /// The PC says where it listens. `--udp off`, or `address:+1000` for the tests: elsewhere, on ports that much higher.
+    private func call(_ d: Data) {
+        guard option("--udp") != "off", shared.object(forKey: "udp") as? Bool ?? true, ProcessInfo.processInfo.systemUptime > Link.avoid, let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let port = o["port"] as? Int, let keys = o["keys"] as? String else { return }
+        var known: [String]
+        if let t = option("--udp")?.components(separatedBy: ":+"), t.count == 2 { known = ["\(t[0]):\(port + (Int(t[1]) ?? 0))"] }
+        else {
+            known = ((o["addresses"] as? [String]) ?? []).map { $0.contains(":") ? "[\($0)]:\(port)" : "\($0):\(port)" }
+            if let n = Link.name { known.insert("\(n):\(port)", at: 0) }
+        }
+        let h = Heard(self), c = Unmanaged.passRetained(h).toOpaque(), relay = onlyApp != nil && FileManager.default.fileExists(atPath: Link.relay) ? Link.relay : nil
+        guard let w = tuxlight_call(known.joined(separator: " "), keys, relay, { c, kind, sid, p, n in
+            let h = Unmanaged<Heard>.fromOpaque(c!).takeUnretainedValue()
+            if h.way == nil { h.ready.wait() }
+            guard let link = h.link, let way = h.way else { return }
+            switch kind {
+            case 1: link.up(way)
+            case 2: link.end("the PC said goodbye", way)
+            default:
+                let d = n > 0 ? Data(bytes: p!, count: n) : Data()
+                way.lock.lock()
+                if !way.open { way.held.append((kind, sid, d)); return way.lock.unlock() }
+                way.lock.unlock()
+                link.onMessage?(kind, sid, d)
+            }
+        }, c) else { return log("UDP: no way to the PC") }
+        let v = Way(w); v.context = c; h.way = v
+        locked { if !ended { way = v } }
+        h.ready.signal()
+        if locked({ way !== v }) { return close(v) }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 4) { [weak self, weak v] in
+            guard let self, let v, self.locked({ self.way === v && !v.up }) else { return }
+            log("no answer over UDP yet" + (relay != nil ? ", through the relay" : "") + ", \(known.count) addresses. \(v.trouble)")
+        }
+    }
+    /// Its thread stops, and nobody needs it any more a moment later.
+    private func close(_ v: Way) { tuxlight_close(v.wire); DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let c = v.context { v.context = nil; Unmanaged<Heard>.fromOpaque(c).release() } } }
+    /// Packets go through both ways: the last thing said through SSH, and from now on everything over there.
+    private func up(_ v: Way) { writer.async { [self] in guard locked({ way === v }) else { return }; write(Data([0, 0, 0, 0, 0x79, 0, 0, 0, 0])); locked { v.up = true }; let s = v.state; log("over UDP, \(String(format: "%.1f", s.best_rtt / 1000)) ms") } }
+    /// The PC has nothing more to say through SSH: what came over UDP meanwhile, then the rest as it comes.
+    private func opened() {
+        guard let v = locked({ way }) else { return }
+        v.lock.lock(); defer { v.lock.unlock() }
+        v.held.forEach { onMessage?($0.0, $0.1, $0.2) }; v.held = []; v.open = true
+    }
+
+    /// The name SSH uses for the PC, if it goes straight there.
+    private static let name: String? = {
+        let p = Process(), o = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); p.arguments = ["-G", host]; p.standardOutput = o; p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        let t = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").map { $0.split(separator: " ", maxSplits: 1).map(String.init) }
+        func of(_ k: String) -> String? { t.first { $0.count == 2 && $0[0] == k }?[1] }
+        return of("proxyjump") ?? of("proxycommand") == nil ? of("hostname") : nil
+    }()
+
+    func connect() {
+        let p = Process(), i = Pipe(), o = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+        // One shared connection for every app of the PC, held by Tuxlight itself: one login, one Local Network permission.
+        let shared = FileManager.default.fileExists(atPath: Link.socket)
+        p.arguments = ["-T", "-S", shared ? Link.socket : "none", "-o", "ControlMaster=no"] + Link.options + [host, remoteCommand]
+        p.standardInput = i; p.standardOutput = o
+        if let e = pcJournal() { p.standardError = e }
+        do { try p.run() } catch { log("ssh: \(error)"); DispatchQueue.main.async { self.onClose?() }; return }
+        process = p
+        let fd = i.fileHandleForWriting.fileDescriptor, rfd = o.fileHandleForReading.fileDescriptor
+        _ = fcntl(fd, F_SETNOSIGPIPE, 1)
+        writer.sync { out = fd }
+        locked { way = nil; ended = false }
+        DispatchQueue.global(qos: .userInitiated).async { _ = Link.name }
+        let t = Thread { [self] in
+            while let h = Link.read(rfd, 9) {
+                guard let body = Link.read(rfd, Int(h.get(0, as: UInt32.self))) else { break }
+                switch h[4] {
+                case 0x59: DispatchQueue.global(qos: .userInteractive).async { [self] in call(body) }   // Y
+                case 0x79: opened()        // y
+                default: onMessage?(h[4], h.get(5, as: UInt32.self), body)
+                }
+            }
+            writer.sync { if out == fd { out = -1 } }
+            withExtendedLifetime((i, o)) {}
+            p.terminate(); p.waitUntilExit()
+            guard p === process else { return }   // another one has started since
+            if locked({ way?.up == true && !ended }) { return log("SSH is gone (\(p.terminationStatus)), UDP goes on") }
+            end("link closed (\(p.terminationStatus))", nil)
+        }
+        t.qualityOfService = .userInteractive; t.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.watch(p) }
+    }
+
+    private func end(_ why: String, _ v: Way?) {
+        guard leave(v) else { return }
+        log(why); process?.terminate()
+        DispatchQueue.main.async { self.onClose?() }
+    }
+    /// true: it was still on.
+    private func leave(_ v: Way?) -> Bool {
+        lock.lock()
+        guard !ended, v == nil || way === v else { lock.unlock(); return false }
+        ended = true; let w = way; way = nil
+        lock.unlock()
+        if let w { close(w) }
+        return true
+    }
+    /// SSH notices by itself that nothing comes any more; for UDP we do.
+    private func watch(_ p: Process) {
+        guard p === process, !locked({ ended }) else { return }
+        if let v = locked({ way?.up == true ? way : nil }) {
+            let s = v.state.silent / 1e6
+            if s < 1, Link.failures > 0 { Link.failures = 0 }
+            // Without SSH beside it the other end may be gone as well: it says something every second.
+            if s > (p.isRunning ? 5 : 3.5) {
+                // Where it stops working again and again, SSH alone.
+                if p.isRunning { Link.failures += 1; if Link.failures > 2 { Link.avoid = ProcessInfo.processInfo.systemUptime + 600; Link.failures = 0 } }
+                return end("nothing from the PC for \(Int(s)) s", v)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.watch(p) }
+    }
+
+    func stop() {
+        guard process != nil else { return }
+        writer.async { [self] in write(Data([0, 0, 0, 0, 0x7a, 0, 0, 0, 0])) }
+        let on = leave(nil); process?.terminate()
+        if on { DispatchQueue.main.async { self.onClose?() } }
+    }
+
+    private static func read(_ fd: Int32, _ n: Int) -> Data? {
+        if n == 0 { return Data() }
+        var d = Data(count: n), got = 0
+        while got < n {
+            let r = d.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress! + got, n - got) }
+            if r < 0 && errno == EINTR { continue }
+            if r <= 0 { return nil }
+            got += r
+        }
+        return d
+    }
+
+    /// A message for reader.rs on the PC.
+    func tell(_ o: [String: Any]) {
+        guard let d = try? JSONSerialization.data(withJSONObject: o) else { return }
+        if dumpDir != nil { log("tell \(String(decoding: d, as: UTF8.self))") }
+        send("J") { $0.append(d) }
+    }
+
+    func send(_ type: Character, _ sid: UInt32 = 0, _ build: (inout Data) -> Void = { _ in }) {
+        var body = Data(); build(&body)
+        if dumpDir != nil, "MBKAFR".contains(type) { log("send \(type) \(sid) \(body.map { String(format: "%02x", $0) }.joined())") }
+        writer.async { [self] in
+            guard let v = locked({ way?.up == true ? way : nil }) else {
+                var m = Data(); m.put(UInt32(body.count)); m.put(type.asciiValue!); m.put(sid); m.append(body)
+                return write(m)
+            }
+            // Pasting what was just copied: after it has arrived. Nothing else waits for a large copy.
+            if type == "K", body.count == 5, body.get(0, as: UInt32.self) == 47, body[4] == 1 { tuxlight_after_all(v.wire) }
+            if type == "U", let all = voice.write(body) {
+                for p in all { p.withUnsafeBytes { tuxlight_say(v.wire, 2, 0x76, sid, $0.bindMemory(to: UInt8.self).baseAddress, p.count) } }   // v
+                return
+            }
+            let how: UInt8 = type == "U" ? 2 : type == "T" && body.count > 4096 ? 1 : 0
+            body.withUnsafeBytes { tuxlight_say(v.wire, how, type.asciiValue!, sid, $0.bindMemory(to: UInt8.self).baseAddress, body.count) }
+        }
+    }
+    /// Through SSH; on the writer's queue.
+    private func write(_ m: Data) {
+        guard out >= 0 else { return }
+        var off = 0
+        while off < m.count {
+            let r = m.withUnsafeBytes { Darwin.write(out, $0.baseAddress! + off, m.count - off) }
+            if r < 0 && errno == EINTR { continue }
+            if r <= 0 { return }
+            off += r
+        }
+    }
+}

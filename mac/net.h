@@ -1,0 +1,17 @@
+// ../net/src/ffi.rs
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/// Microseconds, bytes per microsecond.
+typedef struct { double rtt, best_rtt, rate, budget, loss, queue, unsent, silent; bool up, sure; } TuxlightState;
+typedef void (*TuxlightHeard)(void *context, uint8_t kind, uint32_t sid, const uint8_t *bytes, size_t count);
+
+const void *tuxlight_call(const char *known, const char *keys, const char *relay, TuxlightHeard heard, void *context);
+void tuxlight_say(const void *wire, uint8_t how, uint8_t kind, uint32_t sid, const uint8_t *bytes, size_t count);
+void tuxlight_after_all(const void *wire);
+TuxlightState tuxlight_state(const void *wire);
+void tuxlight_trouble(const void *wire, uint8_t *text, size_t room);
+void tuxlight_close(const void *wire);
+void tuxlight_free(const void *wire);
+bool tuxlight_relay(const char *path);

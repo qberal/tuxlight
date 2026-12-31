@@ -1,0 +1,21 @@
+[package]
+name = "tuxlight-net"
+version = "1.0.0"
+edition = "2024"
+description = "Tuxlight : ce qui passe entre le PC et le Mac, sur UDP"
+
+[lib]
+name = "tuxlight_net"
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+ring = "0.17"
+reed-solomon-simd = "3"
+libc = "0.2"
+
+[profile.release]
+panic = "abort"
+debug = "line-tables-only"
+
+[profile.dev]
+opt-level = 1

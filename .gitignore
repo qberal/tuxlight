@@ -1,0 +1,7 @@
+out/
+mac/build.noindex/
+linux/target/
+net/target/
+# the name of your PC for SSH, written by install.sh
+/host
+.DS_Store

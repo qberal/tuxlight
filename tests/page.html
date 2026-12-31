@@ -1,0 +1,7 @@
+<!doctype html><meta charset=utf-8><title>Page de test Tuxlight</title>
+<style>body{font:14px system-ui;margin:24px}p{margin:6px 0}.r{color:#d00}.b{color:#04c}.d{background:#1e1e1e;color:#f55;padding:8px}.d b{color:#5af}#k{font:20px monospace}</style>
+<h1>Tuxlight</h1><input id=i autofocus size=50 placeholder="frappe ici"> <span id=k></span>
+<p class=r>Texte rouge fin sur blanc : le 4:2:0 le rend flou, le 4:4:4 le garde net.</p><p class=b>Texte bleu fin sur blanc, même épreuve.</p>
+<p class=d>rouge sur sombre <b>bleu sur sombre</b> comme dans un éditeur de code</p><div id=l></div>
+<script>onkeydown=e=>{k.textContent=(e.ctrlKey?'Ctrl+':'')+(e.altKey?'Alt+':'')+(e.shiftKey?'Shift+':'')+e.key};onkeyup=()=>{document.title='champ «'+i.value+'» touche '+k.textContent};oninput=()=>{document.title='champ «'+i.value+'» saisi'};onscroll=()=>{document.title='defile '+Math.round(scrollY)}
+l.innerHTML=Array.from({length:300},(_,i)=>`<p style="color:hsl(${i*7} 80% 40%)">Ligne ${i} : portez ce vieux whisky au juge blond qui fume</p>`).join('')</script>

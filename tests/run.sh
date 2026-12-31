@@ -1,0 +1,3 @@
+#!/bin/bash
+# On the PC: starts a command inside the lasting session, as its GNOME would. usage: run.sh command...
+cd "$(dirname "$0")/.."; ./tests/eval.sh "imports.gi.GLib.spawn_command_line_async('sh -c \"cd $PWD; $*\"')"
