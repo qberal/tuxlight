@@ -510,8 +510,10 @@ final class Mirror: RemoteView, NSWindowDelegate {
     override func viewDidChangeBackingProperties() {
         sharpen(); if halfAsked != half { app.link.send("h", sid) { [self] in halfAsked = half; $0.put(UInt8(halfAsked ? 1 : 0)) } }
     }
+    override var spares: Bool { super.spares && isTop && shown && sure }   // a menu or a dialog may be read before it is shown
     /// Every second: the picture is not that of the window as it is now. GNOME sometimes films just before the new content.
-    func look() {
+    override func look() {
+        super.look()
         guard live, wanted == nil, adopting == nil, frameSize_ != .zero, info.full != true, abs(frameSize_.width - size.width) > 1 || abs(frameSize_.height - size.height) > 1, now - changedAt > 1 else { return }
         if dumpDir != nil { log("old picture of \(info.app): \(frameSize_), the window is \(size)") }
         app.link.send("w", sid)

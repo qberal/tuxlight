@@ -89,7 +89,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         link.onClose = { [unowned self] in disconnected() }
         // AppKit swallows key-up events while Cmd is held; a monitor still sees them.
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [unowned self] e in keyboard(e) ? nil : e }
-        every(1) { [unowned self] in link.send("P") { $0.put(nowMicros()) }; sound.tick(); writeStats(); icons(); mirrors.values.forEach { $0.look() } }
+        every(1) { [unowned self] in link.send("P") { $0.put(nowMicros()) }; sound.tick(); writeStats(); icons(); mirrors.values.forEach { $0.look() }; desktop?.look() }
         watchNetwork()
         if inputFile != nil { every(0.1) { [unowned self] in replay() } }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)

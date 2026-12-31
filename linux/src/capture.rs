@@ -53,6 +53,7 @@ struct State {
     resizing: bool,
     expected: Option<(i32, i32)>, // the size the Mac asked for: its encoder can be ready before the app has drawn
     half: bool, // the Mac shows it on a screen with half as many pixels per point
+    hidden: bool, // nobody can see it on the Mac
     acked: u32,
     margins: Margins,
     format: Format,
@@ -60,6 +61,13 @@ struct State {
     held: Option<(Buf, Rect)>,         // last one sent, kept so it can be sent again
     busy: Option<Buf>,                 // being encoded
     surfaces: HashMap<Buf, u32>,
+}
+impl State {
+    /// How long the newest capture may still wait because nobody sees it. Another size, or what was asked for, goes at once.
+    fn rest(&self, last: std::time::Instant) -> Option<std::time::Duration> {
+        let (new, old) = (self.pending?.1, self.held?.1);
+        HIDDEN.checked_sub(last.elapsed()).filter(|t| self.hidden && !self.again && !t.is_zero() && (new.w, new.h) == (old.w, old.h))
+    }
 }
 
 /// What a stream is for.
@@ -123,6 +131,7 @@ impl Stream {
     pub fn acknowledge(&self, seq: u32) { self.lock().acked = seq; self.wake.notify_all(); }
     pub fn want_key(&self) { let mut s = self.lock(); (s.want_key, s.again) = (true, true); self.wake.notify_all(); }
     pub fn halve(&self, on: bool) { let mut s = self.lock(); if s.half != on { (s.half, s.again) = (on, true); self.wake.notify_all(); } }
+    pub fn hide(&self, on: bool) { self.lock().hidden = on; self.wake.notify_all(); }
     /// An edge of the window is about to be dragged.
     pub fn expect_resize(&self) {
         let mut s = self.lock();
@@ -142,6 +151,7 @@ impl Stream {
                 let n = if s.half { 2 } else { 1 };
                 enc.expect(self.sid, (coded(w / n), coded(h / n)), (coded(s.format.w as i32 / n), coded(s.format.h as i32 / n)), std::mem::take(&mut s.resizing));
             }
+            if let Some(t) = s.rest(fine.last) { s = self.wake.wait_timeout(s, t).unwrap_or_else(|e| e.into_inner()).0; continue }
             let resend = s.pending.is_none() && s.again && s.held.is_some();
             let (away, room) = (seq.wrapping_sub(s.acked), proto::room());
             let blocked = away >= room.pictures || room.full;
@@ -220,6 +230,8 @@ impl Stream {
     }
 }
 
+/// Between two pictures of a window nobody sees: not none, the Dock and Mission Control may show it small.
+const HIDDEN: std::time::Duration = std::time::Duration::from_secs(1);
 const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
 const MAKING: std::time::Duration = std::time::Duration::from_millis(15);
 

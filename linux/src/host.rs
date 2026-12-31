@@ -268,6 +268,7 @@ impl Host {
                 b'I' => stream?.want_key(),
                 b'r' => stream?.expect_resize(),
                 b'h' => { let on = f.u8()? != 0; if let Some(a) = self.asked().get_mut(&sid) { a.1 = on; } stream?.halve(on) }
+                b'n' => stream?.hide(f.u8()? != 0),
                 b'O' => {
                     let win = f.u64()?;
                     let half = win != DESKTOP && f.u8() == Some(1);

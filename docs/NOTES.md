@@ -87,6 +87,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - `NSMenu.popUp` and `runModal` must not start from a `DispatchQueue.main` block, the queue stays blocked. Use `RunLoop.main.perform`.
 - macOS 27 hides the pictures of menus without `preferredImageVisibility = .visible`.
 - AppKit puts the traffic lights back when it likes: `Mirror.barMoved` adjusts them.
+- A window nobody can see (`occlusionState`: covered entirely, in the Dock, hidden, on another Space) gets one picture a second. macOS says the same of a covered window that is being filmed, in a call for example, and nothing public tells them apart: `filmed` asks a private function.
 - The lights only depend on the picture for their place: once found in a window they never leave. The PC never sees the mouse in their corner, or the Linux buttons light up below. The kind of bar of each program is remembered (`Bars`). `Mirror.besideLights` makes that area a Mac title bar, since the Linux buttons still answer clicks under the cover.
 - Size: the Mac window follows the hand and the picture catches up (70 to 100 ms with Edge). Meanwhile its last column and row are extended (`Mirror.paint`). Three sizes at most on their way, or the program falls behind.
 - Refused size: GNOME says it passed it on (`Resized`); without a picture of that size soon after, the window goes back to the program's own, which becomes its minimum.
