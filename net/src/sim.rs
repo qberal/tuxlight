@@ -165,6 +165,40 @@ fn climbs() {
     }
 }
 
+/// Something copied on the Mac after 5 s of typing, with a radio that is away now and then or somebody else's download: next door it does not leave at the speed of the keys, and nowhere it holds them back.
+#[test]
+fn copy_after_typing() {
+    let slow = way(2., 3., 0., 0., 30., 3 << 20);
+    let mut bad = vec![];
+    // what the download makes everything wait, kB copied; ms for that, ms a key waits meanwhile
+    for ((name, down, up), download, size, most, late) in [(NETS[2], 0, 500, 100., 110.), (("Wi-Fi, 30 Mbit/s", deaf(slow), deaf(slow)), 0, 4000, 1500., 120.), (("... telechargement", slow, slow), 30 * MS, 4000, 8000., 90.), (NETS[10], 0, 100, 60_000., 120.)] {
+        let (mut took, mut waits) = (vec![], vec![]);
+        for seed in 1..=9u64 {
+            let mut w = World::new(down, up, seed);
+            let copy = w.now + 5000 * MS + seed * 58 * MS;   // now here, now there between two absences
+            let (mut next, mut said, mut clip, mut done) = (w.now, vec![], Some(vec![7; size * 1000]), None);
+            while done.is_none_or(|d| w.now < d + 300 * MS) && w.now < copy + 60_000 * MS {
+                if w.now >= copy && let Some(b) = clip.take() { w.ends[1].say_later(b'T', 0, &[&b]); }
+                if w.now + 3000 * MS >= copy { w.net.way = [up, down].map(|x| Way { delay: x.delay + download, ..x }); }
+                if w.now >= next { w.ends[1].say(b'K', said.len() as u32, &[&[0; 12]]); said.push(w.now); next += if w.now < copy { 130 } else { 17 } * MS; }
+                let until = if w.now < copy { next.min(copy) } else { next };
+                for (e, x) in w.step(until) { match x {
+                    Event::Message { kind: b'K', sid, .. } if e == 0 => {
+                        if w.now > copy { waits.push((w.now - said[sid as usize] - up.delay - download) as f64 / 1000.); }
+                        let now = w.now; w.ends[0].show(now, 1, false, &[&[1; 2500]]);
+                    }
+                    Event::Message { kind: b'T', .. } => done = Some(w.now),
+                    _ => {}
+                } }
+            }
+            took.push((done.unwrap_or(w.now) - copy) as f64 / 1000.);
+        }
+        println!("{name:18} : {size:4} ko copies en {:5.0} ms (max {:.0}), touches pendant ce temps p95 {:4.0} max {:4.0} ms", q(&took, 0.5), q(&took, 1.), q(&waits, 0.95), q(&waits, 1.));
+        if !(q(&took, 0.5) < most && q(&waits, 0.95) < late) { bad.push(name); }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 #[test]
 fn table() {
     println!("\n{:16} | touche -> image, en plus du trajet | defilement 6 s                                | sons perdus | image cle 400 ko", "");

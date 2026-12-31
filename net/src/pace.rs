@@ -37,6 +37,9 @@ pub struct Pace {
     /// Pictures would be finer at that speed, said when.
     wish: (f64, Us),
     probe: Option<Probe>, next_probe: Us, probe_wait: Us,
+    keys: bool,
+    /// The start went on although the round trips had grown; they are longer than they should be right now.
+    kept: bool, full: bool,
 }
 /// Pictures that fit the speed we believe in never show that there is more. While finer ones are wished for, a round trip is filled up now and then.
 #[derive(Clone, Copy)]
@@ -48,11 +51,13 @@ struct Jam { most: Us, at: Us, rounds: u32, rate: f64 }
 impl Default for Pace {
     fn default() -> Pace {
         Pace { best: VecDeque::new(), round: 0, round_ends: 0, delivered: 0, delivered_at: 0, first: 0, limited_until: 0, inflight: 0, srtt: 0, var: 0, least: VecDeque::new(), lately: VecDeque::new(),
-            starting: true, plateau: (0., 0), first_rate: 3., window: 128e3, gain: 2., tokens: BURST, tokens_at: 0, backlog: false, arrived: 0., lost: 0., round_lost: (0, 0), calm: (0., 0), jam: None, wish: (0., 0), probe: None, next_probe: 0, probe_wait: 0 }
+            starting: true, plateau: (0., 0), first_rate: 3., window: 128e3, gain: 2., tokens: BURST, tokens_at: 0, backlog: false, arrived: 0., lost: 0., round_lost: (0, 0), calm: (0., 0), jam: None, wish: (0., 0), probe: None, next_probe: 0, probe_wait: 0, keys: false, kept: false, full: false }
     }
 }
 
 impl Pace {
+    /// `keys`: this end sends keys and answers, no pictures (the Mac).
+    pub fn new(keys: bool) -> Pace { Pace { keys, ..Pace::default() } }
     /// What was known of this network the last time.
     pub fn hint(&mut self, rate: f64) { if rate > 0. { self.first_rate = (rate * 0.7).clamp(0.2, 60.); self.window = (self.first_rate * 60e3).clamp(48e3, 4e6); } }
 
@@ -120,7 +125,7 @@ impl Pace {
     pub fn idle(&mut self) { self.limited_until = self.delivered + self.inflight.max(1) as u64; self.backlog = false; }
     pub fn busy(&mut self) { self.backlog = true; }
 
-    pub fn acked(&mut self, bytes: usize) { self.inflight = self.inflight.saturating_sub(bytes); self.delivered += bytes as u64; self.arrived = self.arrived * 0.9995 + 1.; self.lost *= 0.9995; self.round_lost.0 += 1; if self.starting { self.window += bytes as f64; } }
+    pub fn acked(&mut self, bytes: usize) { self.inflight = self.inflight.saturating_sub(bytes); self.delivered += bytes as u64; self.arrived = self.arrived * 0.9995 + 1.; self.lost *= 0.9995; self.round_lost.0 += 1; if self.starting && !self.full { self.window += bytes as f64; } }
     /// Nobody will say whether it arrived.
     pub fn forget(&mut self, bytes: usize) { self.inflight = self.inflight.saturating_sub(bytes); }
     pub fn gone(&mut self, bytes: usize) { self.inflight = self.inflight.saturating_sub(bytes); self.lost += 1.; self.round_lost.1 += 1; }
@@ -143,6 +148,8 @@ impl Pace {
         while self.lately.front().is_some_and(|l| l.0 < old) { self.lately.pop_front(); }
         match self.lately.back_mut() { Some(l) if l.0 + 5 * MS > now => l.1 = l.1.min(rtt), _ => self.lately.push_back((now, rtt)) }
 
+        self.full = self.kept && rtt > self.min_rtt() + 20 * MS;
+
         let span = (now - s.delivered_at.min(now)).max(s.at.saturating_sub(s.first));
         self.delivered_at = now;
         self.first = s.at;
@@ -159,10 +166,13 @@ impl Pace {
                 if m > self.plateau.0 * 1.25 { self.plateau = (m, 0) } else { self.plateau.1 += 1; }
                 if self.plateau.1 >= 3 || bad { self.starting = false; }
             }
-            if self.starting && jam { self.starting = false; }
+            // Next door, the radio was away while next to nothing was on its way: not our queue, and the speed of keys is not that of the network.
+            // The first large copy will find out, from a small window (every key had made it larger) that stops growing at the first queue.
+            // Not far away: on a slow line that start would hold back the keys for longer than the copy is worth.
+            if self.starting && jam { if self.keys && self.min_rtt() < 12 * MS && self.delivered - s.delivered < 24_000 { (self.kept, self.window) = (true, 48e3); } else { self.starting = false; } }
             if jam && let Some(p) = &mut self.probe { p.until = p.until.min(now); }
             if jam {
-                let (w, rate) = (self.waiting(), self.rate());
+                let (w, rate) = (self.waiting(), self.measured());   // not a first guess
                 let j = self.jam.get_or_insert(Jam { most: 0, at: now, rounds: 0, rate });
                 if w > j.most { (j.most, j.at, j.rounds) = (w, now, 0); } else { j.rounds += 1; }
                 // Less was sent for long enough to empty it.
@@ -186,5 +196,5 @@ impl Pace {
     /// Time to give up waiting for an answer.
     pub fn patience(&self) -> Us { if self.srtt == 0 { 150 * MS } else { self.srtt + (4 * self.var).clamp(6 * MS, (self.srtt / 2).max(40 * MS)) + 4 * MS } }
     /// Another way to the same machine.
-    pub fn restart(&mut self) { let (d, f) = (self.delivered, self.inflight); *self = Pace { delivered: d, inflight: f, ..Pace::default() }; }
+    pub fn restart(&mut self) { let (d, f) = (self.delivered, self.inflight); *self = Pace { delivered: d, inflight: f, ..Pace::new(self.keys) }; }
 }

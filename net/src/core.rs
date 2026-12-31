@@ -180,7 +180,7 @@ impl Core {
     pub fn new(keys: &[u8; 64], first: bool, now: Us) -> Core {
         let (a, b): (&[u8; 32], &[u8; 32]) = (keys[..32].try_into().unwrap(), keys[32..].try_into().unwrap());
         let (s, o) = if first { (a, b) } else { (b, a) };
-        Core { seal: key(s), open: key(o), pace: Pace::default(), counts: Counts::default(), events: VecDeque::new(), number: 0, seen: vec![], floor: 0, last_at: 0, news: 0, answer_at: None, heard: now, newest: false, up: false, over: false,
+        Core { seal: key(s), open: key(o), pace: Pace::new(first), counts: Counts::default(), events: VecDeque::new(), number: 0, seen: vec![], floor: 0, last_at: 0, news: 0, answer_at: None, heard: now, newest: false, up: false, over: false,
             lanes_in: Default::default(), coming: HashMap::new(), sounds: HashMap::new(), lanes: Default::default(), leaving: VecDeque::new(), numbers: HashMap::new(), sound: VecDeque::new(), sound_before: None, sound_no: 0,
             sent: VecDeque::new(), sent_from: 0, answered: None, asked: 0, tries: 0, spare_probe: if first { 1 } else { 0 }, spoke: 0, share: 0, goodbye: 0 }
     }
