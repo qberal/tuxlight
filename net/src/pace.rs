@@ -57,7 +57,7 @@ impl Pace {
     pub fn hint(&mut self, rate: f64) { if rate > 0. { self.first_rate = (rate * 0.7).clamp(0.2, 60.); self.window = (self.first_rate * 60e3).clamp(48e3, 4e6); } }
 
     pub fn min_rtt(&self) -> Us { self.least.iter().map(|l| l.1).min().unwrap_or(if self.srtt > 0 { self.srtt } else { 100 * MS }) }
-    fn waiting(&self) -> Us { self.lately.iter().map(|l| l.1).min().map_or(0, |r| r.saturating_sub(self.min_rtt())) }
+    pub fn waiting(&self) -> Us { self.lately.iter().map(|l| l.1).min().map_or(0, |r| r.saturating_sub(self.min_rtt())) }
     /// What waits in queues on the way because of us.
     pub fn queue(&self) -> Us { self.waiting().saturating_sub(self.calm.0 as Us) }
     fn measured(&self) -> f64 { self.best.iter().map(|b| b.1).fold(0., f64::max) }

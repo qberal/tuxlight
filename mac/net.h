@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /// Microseconds, bytes per microsecond.
-typedef struct { double rtt, best_rtt, rate, budget, loss, queue, unsent, silent; bool up, sure; } TuxlightState;
+typedef struct { double rtt, best_rtt, rate, budget, loss, queue, waiting, unsent, silent; bool up, sure; } TuxlightState;
 typedef void (*TuxlightHeard)(void *context, uint8_t kind, uint32_t sid, const uint8_t *bytes, size_t count);
 
 const void *tuxlight_call(const char *known, const char *keys, const char *relay, TuxlightHeard heard, void *context);

@@ -15,6 +15,8 @@ enum Signal: String {
     case close   // close the windows of this program
     case leave   // this program has no window left: its icon goes away
     case choose  // put this program in Spotlight, or take it out: "1 id", "0 id"
+    case copy    // a large one begins: Tuxlight opens the connection for them (Copies.swift)
+    case giveWay // somebody types behind a queue of so many ms: copies slow down
 
     func send(_ s: String) { DistributedNotificationCenter.default().postNotificationName(name, object: s, deliverImmediately: true) }
     func hear(_ f: @escaping (String) -> Void) { DistributedNotificationCenter.default().addObserver(forName: name, object: nil, queue: .main) { n in if let s = n.object as? String { f(s) } } }
