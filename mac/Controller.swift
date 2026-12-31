@@ -89,7 +89,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         link.onClose = { [unowned self] in disconnected() }; link.onAway = { [unowned self] in away($0) }
         // AppKit swallows key-up events while Cmd is held; a monitor still sees them.
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [unowned self] e in keyboard(e) ? nil : e }
-        every(1) { [unowned self] in if !link.away { link.send("P") { $0.put(nowMicros()) } }; sound.tick(); writeStats(); icons(); mirrors.values.forEach { $0.look() } }
+        every(1) { [unowned self] in if !link.away { link.send("P") { $0.put(nowMicros()) } }; sound.tick(); writeStats(); icons(); mirrors.values.forEach { $0.look() }; prove() }
         watchNetwork()
         if inputFile != nil { every(0.1) { [unowned self] in replay() } }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -274,6 +274,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
             let sent = Double(d.get(0, as: UInt64.self)), remote = Double(d.get(8, as: UInt64.self)), t = Double(nowMicros()), rtt = t - sent
             DispatchQueue.main.async { [self] in
                 heard = ProcessInfo.processInfo.systemUptime; word = .now
+                if let u = unsure, u.there == .max, d.get(0, as: UInt64.self) >= u.asked { unsure!.there = d.get(8, as: UInt64.self) }
                 if let c = clock, c.rtt < rtt { clock!.rtt = c.rtt * 1.02 } else { clock = (remote - (sent + rtt / 2), rtt) }
             }
         case "H":
@@ -409,6 +410,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     func newSid(for v: RemoteView) -> UInt32 {
         lock.lock(); defer { lock.unlock() }
         let s = nextSid; nextSid += 1
+        if unsure != nil { v.owes = true }
         streams = streams.filter { $0.value !== v }; streams[s] = v; return s
     }
 
@@ -424,7 +426,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         menu?.cancel(); questions.values.forEach { $0.dismiss() }; questions = [:]; system?.dismiss(); system = nil; systemForm = nil
         for m in Array(mirrors.values) { if m.isTop { m.suspend() } else { close(m) } }
         clipboard.bye(); drops.bye(); dragged = nil; if microphoneHere { microphone.bye() }; if !locked { desktop?.say("Reconnexion à \(host)…") }
-        connected = false; locked = false; known = [:]; windows = []; raw = []; clock = nil; downKeys = []; mods = []; reads = false; ready = false; listed = !mirrors.isEmpty || isMain; sound.stop(); publish()
+        connected = false; locked = false; known = [:]; windows = []; raw = []; clock = nil; downKeys = []; mods = []; reads = false; ready = false; listed = !mirrors.isEmpty || isMain; sound.stop(); unsure = nil; publish()
         let w = DispatchWorkItem { [self] in again = nil; tried = ProcessInfo.processInfo.systemUptime; connect(after: separate || isMain || quiet ? 0 : 30) }
         again = w; DispatchQueue.main.asyncAfter(deadline: .now() + (retry == 0.5 && Link.answered < 5 ? 0 : retry), execute: w)
         retry = min(retry * 2, mirrors.isEmpty ? 20 : 6)
@@ -435,6 +437,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if on { drops.left(); clipboard.bye() } else if clipboardHere { clipboard.hello() }
         for m in mirrors.values where !m.info.popup { m.away(on) }
         desktop?.pause(on ? trouble : nil); tellWaiting(); publish()
+        unsure = nil; if on { return }
+        let t = nowMicros(); unsure = (t, .max, 0); link.send("P") { $0.put(t) }
+        for v in shown { v.owes = true; link.send("w", v.sid) }
+    }
+    private var shown: [RemoteView] { mirrors.values.filter(\.isTop) + (desktop.map { [$0] } ?? []) }
+    /// A session that was kept has to show that it still works, by an answer and a new picture of every window, still ones too: asked when, what time it was
+    /// there, and for how many seconds something has been missing. Without them, another session, as if it had not been kept; with them, or with those of its
+    /// first window, it is as good as a new one.
+    private var unsure: (asked: UInt64, there: UInt64, seconds: Int)?
+    func isNew(_ made: UInt64) -> Bool { unsure.map { made > $0.there } ?? true }
+    private func prove() {   // every second, if something comes at all
+        guard let u = unsure, !locked, !link.away, let s = link.state, s.silent < 1.5e6 else { return }
+        let all = shown, late = all.filter(\.owes)
+        if u.there != .max, late.isEmpty { if all.isEmpty { unsure!.seconds = 0 } else { unsure = nil }; return }
+        unsure!.seconds += 1
+        if u.seconds == 1 { late.forEach { link.send("I", $0.sid) } }   // drawing it again gave none: the desktop, or a window GNOME does not draw
+        // On a slow line it takes its time, as long as pieces of it come. The answer waits behind all pictures.
+        if u.seconds >= 4, (late.map(\.sid) + (late.isEmpty ? [0] : [])).allSatisfy({ link.blank($0) > 3 }) { log("the session no longer gives what it should"); link.stop() }
     }
 
     // MARK: Coming back

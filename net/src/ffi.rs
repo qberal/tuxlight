@@ -1,6 +1,6 @@
 //! For Swift. See mac/net.h.
 
-use crate::{core::Event, wire::{State, Wire, from_hex, relay}};
+use crate::{core::Event, now_us, wire::{State, Wire, from_hex, relay}};
 use std::{ffi::{CStr, c_char, c_void}, net::{SocketAddr, ToSocketAddrs}, sync::Arc};
 
 type Heard = extern "C" fn(*mut c_void, u8, u32, *const u8, usize);
@@ -38,6 +38,9 @@ pub unsafe extern "C" fn tuxlight_say(w: *const Wire, how: u8, kind: u8, sid: u3
 pub unsafe extern "C" fn tuxlight_after_all(w: *const Wire) { unsafe { &*w }.with(|c| c.after_all()); }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_state(w: *const Wire) -> State { unsafe { &*w }.state() }
+/// Microseconds since a piece of a picture of that stream came, of any for 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tuxlight_blank(w: *const Wire, sid: u32) -> f64 { let t = unsafe { &*w }.with(|c| c.piece(sid)); now_us().saturating_sub(t) as f64 }
 /// Text of at most n - 1 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_trouble(w: *const Wire, out: *mut u8, n: usize) {

@@ -58,6 +58,8 @@ final class Link {
 
     /// How it goes, for the statistics.
     var state: TuxlightState? { locked { way.flatMap { $0.up ? $0 : nil } }?.state }
+    /// Seconds since something of a picture of that stream came, of any for 0.
+    func blank(_ sid: UInt32) -> Double { locked { way }.map { tuxlight_blank($0.wire, sid) / 1e6 } ?? .infinity }
 
     /// The PC says where it listens. `--udp off`, or `address:+1000` for the tests: elsewhere, on ports that much higher.
     private func call(_ d: Data) {

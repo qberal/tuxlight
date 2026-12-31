@@ -21,6 +21,8 @@ class RemoteView: NSView, NSTextInputClient {
     /// Pixels of the PC's cursor in a point.
     var cursorScale: CGFloat { density }
     private var buttons = Set<UInt32>()
+    /// A new picture (`Controller.prove`).
+    var owes = false
     var latencies: [Double] = []
     var frames = 0
     var shots: [(captured: UInt64, shown: UInt64, bytes: Int)] = []   // tests
@@ -68,7 +70,7 @@ class RemoteView: NSView, NSTextInputClient {
         queue.async { [self] in
             if sid != decoding { decoding = sid; decoder = Decoder(); needKey = true }
             let key = d[0] & 1 != 0, half = d[0] & 2 != 0, w = Int(d.get(1, as: UInt16.self)), h = Int(d.get(3, as: UInt16.self))
-            let cw = Int(d.get(5, as: UInt16.self)), ch = Int(d.get(7, as: UInt16.self)), seq = d.get(9, as: UInt32.self), captured = d.get(13, as: UInt64.self)
+            let cw = Int(d.get(5, as: UInt16.self)), ch = Int(d.get(7, as: UInt16.self)), seq = d.get(9, as: UInt32.self), captured = d.get(13, as: UInt64.self), made = d.get(21, as: UInt64.self)
             if let dumpDir {
                 let path = "\(dumpDir)/\(sid).h265", part = d.subdata(in: 29..<d.count)
                 if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
@@ -83,6 +85,7 @@ class RemoteView: NSView, NSTextInputClient {
             needKey = false
             DispatchQueue.main.async { [self] in
                 guard sid == self.sid else { return }   // the desktop has another size by now
+                if owes, app.isNew(made) { owes = false }
                 early += 1; let n = early
                 let show = { [self] in
                     CATransaction.begin(); CATransaction.setDisableActions(true)
