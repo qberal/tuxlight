@@ -12,7 +12,9 @@ func option(_ name: String) -> String? {
     guard let i = CommandLine.arguments.firstIndex(of: name), i + 1 < CommandLine.arguments.count else { return nil }
     return CommandLine.arguments[i + 1]
 }
-let host = option("--host") ?? Bundle.main.object(forInfoDictionaryKey: "TuxlightHost") as? String ?? "linux"
+/// install.sh tells which PC: in the app when it is built there, in the settings otherwise. The small apps have it with them.
+private let known = option("--host") ?? Bundle.main.object(forInfoDictionaryKey: "TuxlightHost") as? String ?? UserDefaults.standard.string(forKey: "host")
+let host = known ?? "", homeless = known == nil
 /// Set in the small apps made for each program of the PC (see Bundles.swift): show only its windows.
 let onlyApp = option("--app") ?? Bundle.main.object(forInfoDictionaryKey: "TuxlightApp") as? String
 let remoteCommand = option("--remote-command") ?? "exec ~/.local/bin/tuxlight host"

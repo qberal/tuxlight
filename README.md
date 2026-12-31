@@ -41,29 +41,38 @@ Medians in Edge, a browser on the PC. Only the first line is a real network; the
 
 ## What it needs
 
-- **Mac**: Apple silicon, macOS 15 or later, the Xcode command line tools, [Rust](https://rustup.rs).
-- **PC**: GNOME 46 to 49 on Wayland with a session open, PipeWire, [Rust](https://rustup.rs) 1.88 or later, and a GPU that encodes HEVC through VA-API.
+- **Mac**: Apple silicon, macOS 15 or later.
+- **PC**: GNOME 46 to 49 on Wayland with a session open, PipeWire, and a GPU that encodes HEVC through VA-API.
 - **Between them**: `ssh <pc>` that works with a key. For a PC that is not on the same network, open UDP 47800 to 47899 as well; without them everything goes through SSH, which is fine until packets are lost.
+- **To build from the sources**: [Rust](https://rustup.rs) 1.88 or later on both sides, and the Xcode command line tools.
 - **The same keyboard layout** on both sides: keys are sent by their place.
 
 It was written for, and has only been tried on, **one pair of machines**: an M3 Pro on macOS 27 and a PC with Intel graphics on Ubuntu 24.04 (GNOME 46). Other GPUs and newer versions of GNOME are untested. **The Mac app speaks French only**, for now.
 
 ## Install
 
-On the PC, on Ubuntu or Debian:
+Ready to use, for Ubuntu 24.04 on the PC. In the Terminal of the Mac:
+
+    curl -L https://github.com/qberal/tuxlight/releases/latest/download/tuxlight.tar.gz | tar xz
+    ./tuxlight/install.sh <pc>        # the name you give to ssh
+
+If the PC lacks a library, the installer says which package brings it. Take the archive with `curl` rather than with a browser: the app is signed locally, not notarized, and macOS blocks what a browser brought.
+
+For any other distribution, from the sources. On the PC (Ubuntu, Debian):
 
     sudo apt install build-essential pkg-config libclang-dev libpipewire-0.3-dev libva-dev \
       libavcodec-dev libavutil-dev libgbm-dev libegl-dev libgles-dev libopus-dev
 
-Then, on the Mac:
+and on the Mac:
 
     git clone https://github.com/qberal/tuxlight && cd tuxlight
-    ./install.sh <pc>                 # the name you give to ssh
-    ./install.sh --uninstall
+    ./install.sh <pc>
 
-This builds both sides from the sources, puts `Tuxlight.app` in `~/Applications` and opens it at login, and on the PC one program in `~/.local/bin` and one GNOME extension. The extension is loaded without logging out, as soon as nobody touches the keyboard and the mouse of the PC for 4 s. Nothing runs as root on either side.
+`./install.sh --uninstall` takes everything away, on both sides.
 
-The app is signed locally, not notarized. macOS asks for the local network, the microphone and notifications the first time.
+The installer puts `Tuxlight.app` in `~/Applications` and opens it at login, and on the PC one program in `~/.local/bin` and one GNOME extension. The extension is loaded without logging out, as soon as nobody touches the keyboard and the mouse of the PC for 4 s. Nothing runs as root on either side.
+
+macOS asks for the local network, the microphone and notifications the first time.
 
 ## Good to know
 

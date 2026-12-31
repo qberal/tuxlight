@@ -14,6 +14,11 @@ if CommandLine.arguments.contains("--at-login") {
 if CommandLine.arguments.contains("--not-at-login") { try? SMAppService.mainApp.unregister(); exit(0) }   // --uninstall
 
 let app = NSApplication.shared
+if homeless {   // opened by hand, without install.sh
+    app.setActivationPolicy(.regular); app.activate()
+    let a = NSAlert(); a.messageText = "Tuxlight ne connaît pas encore ton PC"
+    a.informativeText = "Dans le Terminal, depuis le dossier téléchargé :\n\n./install.sh <nom du PC pour ssh>"; a.runModal(); exit(1)
+}
 if let onlyApp, !isDesktop, Mode.current != .windows || CommandLine.arguments.contains("--silent") {
     let stub = Stub(onlyApp)
     app.delegate = stub; app.setActivationPolicy(.regular); app.run()
