@@ -303,12 +303,14 @@ final class Fetch {
     private var ssh: Process?, after: [([URL]?) -> Void] = [], pill: Pill?, stopped = false
 
     init(_ p: [String], size n: Int?) { paths = p; size = n }
+    /// Thousands of files take a while to go: the windows do not wait for it.
+    private static func aside(_ f: @escaping () -> Void) { DispatchQueue.global(qos: .utility).async(execute: f) }
 
     func start() {
         guard ssh == nil, !over else { return }
         let fm = FileManager.default, ssh = Process(), tar = Process(), ask = Pipe(), archive = Pipe()
         // Those of the day before have been used, or never will be.
-        for u in (try? fm.contentsOfDirectory(at: Fetch.folder, includingPropertiesForKeys: [.creationDateKey])) ?? [] where (try? u.resourceValues(forKeys: [.creationDateKey]).creationDate).map({ $0.timeIntervalSinceNow < -86400 }) == true { try? fm.removeItem(at: u) }
+        Fetch.aside { for u in (try? fm.contentsOfDirectory(at: Fetch.folder, includingPropertiesForKeys: [.creationDateKey])) ?? [] where (try? u.resourceValues(forKeys: [.creationDateKey]).creationDate).map({ $0.timeIntervalSinceNow < -86400 }) == true { try? fm.removeItem(at: u) } }
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); ssh.arguments = ["-o", "BatchMode=yes", "-o", "ControlMaster=no"] + (fm.fileExists(atPath: Link.socket) ? ["-S", Link.socket] : []) + [host, sender]
         tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar"); tar.arguments = ["-xf", "-", "-C", to.path]
         ssh.standardInput = ask; ssh.standardOutput = archive; tar.standardInput = archive
@@ -324,7 +326,7 @@ final class Fetch {
             } catch { log("files: \(error.localizedDescription)"); if ssh.isRunning { ssh.terminate() } }
             let ok = found.count == paths.count
             DispatchQueue.main.async { [self] in
-                over = true; if ok { urls = found } else { try? fm.removeItem(at: to) }
+                over = true; if ok { urls = found } else { Fetch.aside { [to] in try? fm.removeItem(at: to) } }
                 if ok || !stopped { log("files: \(ok ? "\(paths.count) from the PC" : "copy from the PC failed") in \(Int(-began.timeIntervalSinceNow * 1000)) ms") }
                 pill?.leave(); pill = nil
                 let a = after; after = []; a.forEach { $0(urls) }
@@ -333,7 +335,7 @@ final class Fetch {
     }
     /// Main thread.
     func then(_ f: @escaping ([URL]?) -> Void) { if over { f(urls) } else { after.append(f); start() } }
-    func cancel() { stopped = true; if over { try? FileManager.default.removeItem(at: to) } else if ssh?.isRunning == true { ssh?.terminate() } }
+    func cancel() { stopped = true; if over { Fetch.aside { [to] in try? FileManager.default.removeItem(at: to) } } else if ssh?.isRunning == true { ssh?.terminate() } }
 
     /// How far it is, in the window it comes from, when it takes time.
     func show(in v: NSView?) {
