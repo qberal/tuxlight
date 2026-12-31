@@ -124,6 +124,10 @@ final class Line {
     static private(set) var all: [Line] = []
     let ssh: Process
     private var fd: Int32 = -1, over = false
+    /// Did our own program get through to the PC?
+    private(set) var opened = false
+    /// The folder: macOS takes a disk away that answers too late. Under 90 KB/s it does not give way, and what fills an empty queue looks faster at first.
+    private let careful: Bool
     private let ours: Int32, theirs: FileHandle
     /// In the background class. What went through and when, as last seen; bytes per second before.
     private var behind = false, seen = (at: 0.0, out: UInt64(0), in: UInt64(0)), before = (out: 0.0, in: 0.0)
@@ -147,7 +151,8 @@ final class Line {
     static let options = ["-o", "ProxyUseFdpass=yes", "-o", #"ProxyCommand="$TL_SELF" --carry %h %p"#]
 
     /// Before it runs. Its errors come through a socket instead of a pipe: `carry` sends us the other one that way.
-    init(_ p: Process) {
+    init(_ p: Process, careful: Bool = false) {
+        self.careful = careful
         var s: [Int32] = [-1, -1]; socketpair(AF_UNIX, SOCK_STREAM, 0, &s); s.forEach { _ = fcntl($0, F_SETFD, FD_CLOEXEC) }
         ssh = p; ours = s[0]; theirs = FileHandle(fileDescriptor: s[1], closeOnDealloc: true); p.standardError = theirs
         p.environment = (p.environment ?? ProcessInfo.processInfo.environment).merging(["TL_SELF": Bundle.main.executablePath ?? ""]) { $1 }
@@ -168,7 +173,7 @@ final class Line {
         if c[0] == 16, c[2] == SCM_RIGHTS {
             // What waits in the socket (up to 2 MB otherwise) cannot be taken back when a copy is stopped. 256 KB are as fast, also far away.
             let f = c[3]; var most: Int32 = 256 << 10; _ = fcntl(f, F_SETFD, FD_CLOEXEC); setsockopt(f, IPPROTO_TCP, TCP_NOTSENT_LOWAT, &most, 4)
-            DispatchQueue.main.async { [self] in if over { Darwin.close(f) } else { fd = f } }
+            DispatchQueue.main.async { [self] in opened = true; if over { Darwin.close(f) } else { fd = f } }
         }
         let t = String(decoding: b.prefix(max(n, 0)), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         if !t.isEmpty { log("ssh: \(t)") }
@@ -220,7 +225,7 @@ final class Line {
                 let now = ProcessInfo.processInfo.systemUptime, s = now - from.at
                 first = (from.at, from.out, way)
                 before = (Double(b.tcpi_txbytes - from.out) / s, Double(b.tcpi_rxbytes - from.in) / s)
-                guard case 20_000..<10_000_000 = max(before.out, before.in) else { return }
+                guard case (careful ? 90_000 : 20_000)..<10_000_000 = max(before.out, before.in), s > 1 || !careful else { return }
                 (behind, crawls, seen) = (set(100), 0, (now, b.tcpi_txbytes, b.tcpi_rxbytes)); began = (now, b.tcpi_txbytes + b.tcpi_rxbytes)
             }
         }
