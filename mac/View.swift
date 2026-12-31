@@ -64,8 +64,14 @@ class RemoteView: NSView, NSTextInputClient {
 
     // MARK: Pictures
 
+    /// Those that wait to be decoded, and when they came.
+    private var row: [(d: Data, sid: UInt32, at: Double)] = [], lock = NSLock()
+    private var seenAt = 0.0   // on the queue
+
     func video(_ d: Data, _ sid: UInt32) {   // reader thread
+        lock.withLock { row.append((d, sid, ProcessInfo.processInfo.systemUptime)) }
         queue.async { [self] in
+            lock.lock(); let (d, sid, at) = row.removeFirst(), next = row.first; lock.unlock()
             if sid != decoding { decoding = sid; decoder = Decoder(); needKey = true }
             let key = d[0] & 1 != 0, half = d[0] & 2 != 0, w = Int(d.get(1, as: UInt16.self)), h = Int(d.get(3, as: UInt16.self))
             let cw = Int(d.get(5, as: UInt16.self)), ch = Int(d.get(7, as: UInt16.self)), seq = d.get(9, as: UInt32.self), captured = d.get(13, as: UInt64.self)
@@ -77,10 +83,16 @@ class RemoteView: NSView, NSTextInputClient {
             }
             defer { app.link.send("a", sid) { $0.put(seq) } }
             if needKey && !key { return }
-            guard let image = decoder.decode(d, from: 29), let surface = CVPixelBufferGetIOSurface(image)?.takeUnretainedValue() else {
+            // After a silence of the radio many come at once, and only the last one counts. The others are decoded but not converted, which saves
+            // 1 to 6 ms each; one every 1/60 s is shown all the same. At their usual pace all are shown, even on a Mac too slow for them.
+            let now = ProcessInfo.processInfo.systemUptime; var unseen = false
+            if let next, next.sid == sid, next.at - at < 0.008, now - seenAt < 1.0 / 60 { unseen = next.d[0] & 2 == d[0] & 2 && next.d[1..<9] == d[1..<9] }
+            let got = decoder.decode(d, from: 29, unseen: unseen)
+            if case .unseen = got { needKey = false; return }
+            guard case .image(let image) = got, let surface = CVPixelBufferGetIOSurface(image)?.takeUnretainedValue() else {
                 needKey = true; app.link.send("I", sid); return
             }
-            needKey = false
+            needKey = false; seenAt = now
             DispatchQueue.main.async { [self] in
                 guard sid == self.sid else { return }   // the desktop has another size by now
                 early += 1; let n = early

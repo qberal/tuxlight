@@ -6,8 +6,11 @@ final class Decoder {
     private var format: CMVideoFormatDescription?
     private var session: VTDecompressionSession?
 
-    /// Annex B in, BGRA surface out. nil means: ask for a keyframe.
-    func decode(_ data: Data, from start: Int) -> CVPixelBuffer? {
+    enum Picture { case image(CVPixelBuffer), unseen }
+
+    /// Annex B in, BGRA surface out. nil means: ask for a keyframe. `unseen`: only the pictures after it need it.
+    /// It is not converted then, but a decoder may do so all the same.
+    func decode(_ data: Data, from start: Int, unseen: Bool = false) -> Picture? {
         var sets: [Data] = [], avcc = Data(capacity: data.count)
         data.withUnsafeBytes { (b: UnsafeRawBufferPointer) in
             var i = start, nal = -1
@@ -26,7 +29,7 @@ final class Decoder {
         }
         if sets.count >= 3 { configure(sets) }
         guard let session, let format, !avcc.isEmpty else { return nil }
-        var block: CMBlockBuffer?, sample: CMSampleBuffer?, size = avcc.count, result: CVPixelBuffer?
+        var block: CMBlockBuffer?, sample: CMSampleBuffer?, size = avcc.count, result = unseen ? Picture.unseen : nil
         CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: size, blockAllocator: nil, customBlockSource: nil,
                                            offsetToData: 0, dataLength: size, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
         guard let block else { return nil }
@@ -35,10 +38,10 @@ final class Decoder {
                                   sampleTimingArray: nil, sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample)
         guard let sample else { return nil }
         // Without the async flag the handler runs before this returns.
-        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: [], infoFlagsOut: nil) { st, _, image, _, _ in
-            if st == noErr { result = image } else { log("decode: \(st)") }
+        let status = VTDecompressionSessionDecodeFrame(session, sampleBuffer: sample, flags: unseen ? ._DoNotOutputFrame : [], infoFlagsOut: nil) { st, _, image, _, _ in
+            if st != noErr { result = nil; log("decode: \(st)") } else if let image { result = .image(image) }
         }
-        if status != noErr { log("decode call: \(status)") }
+        if status != noErr { log("decode call: \(status)"); if unseen { return nil } }
         return result
     }
 
