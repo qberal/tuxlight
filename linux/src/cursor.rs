@@ -12,14 +12,12 @@ const NAMES: [&str; 43] = [
 /// The transparency, cropped to what is visible, so sizes and padding do not matter. None: nothing to see.
 pub fn key(px: &[u8], w: usize, h: usize) -> Option<u32> {
     let a = |x: usize, y: usize| px[(y * w + x) * 4 + 3];
-    let seen = |x: usize, y: usize| a(x, y) > 8;
+    let seen = |p: &[u8]| p[3] > 8;
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-    for y in 0..h {
-        for x in 0..w {
-            if seen(x, y) {
-                (x0, x1, y0, y1) = (x0.min(x), x1.max(x), y0.min(y), y1.max(y));
-            }
-        }
+    for (y, row) in px.chunks_exact(4 * w.max(1)).enumerate() {
+        let Some(l) = row.chunks_exact(4).position(seen) else { continue };
+        let r = row.chunks_exact(4).rposition(seen).unwrap_or(l);
+        (x0, x1, y0, y1) = (x0.min(l), x1.max(r), y0.min(y), y);
     }
     if x0 == w {
         return None;
@@ -92,7 +90,9 @@ pub fn known() -> Known {
     let theme = apps::setting("org.gnome.desktop.interface", "cursor-theme").unwrap_or_default();
     let home = std::env::var("HOME").unwrap_or_default();
     let mut out = Known::default();
-    for t in [theme.as_str(), "Yaru", "Adwaita", "DMZ-White"] {
+    let themes = [theme.as_str(), "Yaru", "Adwaita", "DMZ-White"];
+    for (i, t) in themes.iter().enumerate() {
+        if themes[..i].contains(t) { continue; }
         for name in NAMES {
             let Some(d) = ["/usr/share/icons", &format!("{home}/.icons")].iter().find_map(|r| std::fs::read(format!("{r}/{t}/cursors/{name}")).ok()) else { continue };
             for (px, w, h) in pictures(&d) {
