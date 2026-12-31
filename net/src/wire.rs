@@ -5,7 +5,7 @@
 use crate::{Us, core::{Core, Counts, Event, SOUND}, now_us};
 use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    os::{fd::{AsRawFd, FromRawFd, OwnedFd, RawFd}, unix::net::UnixStream},
     sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Release}}},
 };
 
@@ -21,12 +21,13 @@ enum Way {
     /// `peer`: who answers. The PC only knows its Mac by this.
     Direct { sock: Mutex<Arc<UdpSocket>>, known: Vec<SocketAddr> },
     /// Through Tuxlight (see `relay`): datagrams of u8 which address, packet.
-    Relayed { fd: OwnedFd, _line: OwnedFd },
+    Relayed { fd: OwnedFd, line: UnixStream },
 }
 
 pub struct Wire {
     core: Mutex<Core>,
     way: Way,
+    more: Mutex<Vec<SocketAddr>>,
     peer: Mutex<Option<SocketAddr>>,
     chosen: Mutex<Option<u8>>,
     wake: (OwnedFd, OwnedFd),
@@ -40,6 +41,8 @@ pub struct Wire {
 pub struct State { pub rtt: f64, pub best_rtt: f64, pub rate: f64, pub budget: f64, pub loss: f64, pub queue: f64, pub unsent: f64, pub silent: f64, pub up: bool, pub sure: bool }
 
 fn plain(a: SocketAddr) -> SocketAddr { SocketAddr::new(a.ip().to_canonical(), a.port()) }
+/// As a socket for IPv4 and IPv6 writes it.
+fn wide(a: SocketAddr) -> SocketAddr { SocketAddr::new(match a.ip() { IpAddr::V4(v) => IpAddr::V6(v.to_ipv6_mapped()), v => v }, a.port()) }
 
 /// One socket for IPv4 and IPv6, or for IPv4 alone where there is no IPv6.
 fn socket(port: u16) -> std::io::Result<UdpSocket> {
@@ -130,7 +133,7 @@ pub fn from_hex(s: &str) -> Option<[u8; 64]> { let b = s.as_bytes(); if b.len() 
 
 impl Wire {
     fn new(way: Way, keys: &[u8; 64], first: bool, heard: impl Fn(Event) + Send + 'static) -> std::io::Result<Arc<Wire>> {
-        let w = Arc::new(Wire { core: Mutex::new(Core::new(keys, first, now_us())), way, peer: Mutex::new(None), chosen: Mutex::new(None), wake: pipe()?, planned: AtomicU64::new(0), stop: AtomicBool::new(false), refused: Default::default() });
+        let w = Arc::new(Wire { core: Mutex::new(Core::new(keys, first, now_us())), way, more: Default::default(), peer: Mutex::new(None), chosen: Mutex::new(None), wake: pipe()?, planned: AtomicU64::new(0), stop: AtomicBool::new(false), refused: Default::default() });
         std::thread::Builder::new().name("network".into()).spawn({ let w = w.clone(); move || w.run(heard) })?;
         Ok(w)
     }
@@ -144,10 +147,17 @@ impl Wire {
     pub fn call(known: Vec<SocketAddr>, keys: &[u8; 64], relay: Option<&str>, heard: impl Fn(Event) + Send + 'static) -> std::io::Result<Arc<Wire>> {
         // Nobody at the other end of the relay any more: straight there.
         let way = match relay.and_then(|path| relay::ask(path, &known).ok()) {
-            Some((fd, line)) => Way::Relayed { fd, _line: line },
-            None => Way::Direct { sock: Mutex::new(Arc::new(socket(0)?)), known: known.into_iter().map(|a| SocketAddr::new(match a.ip() { IpAddr::V4(v) => IpAddr::V6(v.to_ipv6_mapped()), v => v }, a.port())).collect() },
+            Some((fd, line)) => Way::Relayed { fd, line },
+            None => Way::Direct { sock: Mutex::new(Arc::new(socket(0)?)), known: known.into_iter().map(wide).collect() },
         };
         Self::new(way, keys, true, heard)
+    }
+    /// The PC may be there as well: a name that took its time.
+    pub fn also(&self, found: Vec<SocketAddr>) {
+        match &self.way {
+            Way::Direct { known, .. } => { let mut more = self.more.lock().unwrap(); for a in found.into_iter().map(wide) { if !known.contains(&a) && !more.contains(&a) && known.len() + more.len() < 24 { more.push(a); } } }
+            Way::Relayed { line, .. } => { let _ = relay::tell(line, &found); }
+        }
     }
 
     fn core(&self) -> MutexGuard<'_, Core> { self.core.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -191,7 +201,7 @@ impl Wire {
                 // Lost if the socket is full: it is sent again like any other.
                 let to = |a: &SocketAddr| if let Err(e) = sock.send_to(p, a) && e.kind() != std::io::ErrorKind::WouldBlock && everywhere { self.refused.lock().unwrap().insert(plain(*a), e.to_string()); };
                 if let Some(a) = &peer { to(a); }
-                if everywhere || peer.is_none() { known.iter().filter(|a| Some(**a) != peer).for_each(to); }
+                if everywhere || peer.is_none() { known.iter().chain(self.more.lock().unwrap().iter()).filter(|a| Some(**a) != peer).for_each(to); }
             }
             Way::Relayed { fd, .. } => {
                 let mut b = Vec::with_capacity(p.len() + 1);
@@ -261,19 +271,20 @@ fn hurry() {
 /// and there is one for each program of the PC. It cannot read them, and only talks to ports of ours.
 pub mod relay {
     use super::*;
-    use std::{io::{Read, Write}, os::unix::net::{UnixListener, UnixStream}};
+    use std::{io::{Read, Write}, os::unix::net::UnixListener};
 
     /// A pair of sockets, one end of which goes to the relay with the addresses.
-    pub(super) fn ask(path: &str, known: &[SocketAddr]) -> std::io::Result<(OwnedFd, OwnedFd)> {
-        let mut line = UnixStream::connect(path)?;
+    pub(super) fn ask(path: &str, known: &[SocketAddr]) -> std::io::Result<(OwnedFd, UnixStream)> {
+        let line = UnixStream::connect(path)?;
         let mut f = [0; 2];
         if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, f.as_mut_ptr()) } != 0 { return Err(std::io::Error::last_os_error()); }
         let (mine, theirs) = unsafe { (OwnedFd::from_raw_fd(f[0]), OwnedFd::from_raw_fd(f[1])) };
         for x in f { room(x); }
         give(&line, theirs.as_raw_fd())?;
-        line.write_all((known.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" ") + "\n").as_bytes())?;
-        Ok((mine, line.into()))
+        tell(&line, known)?;
+        Ok((mine, line))
     }
+    pub(super) fn tell(mut line: &UnixStream, known: &[SocketAddr]) -> std::io::Result<()> { line.write_all((known.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" ") + "\n").as_bytes()) }
     fn room(fd: RawFd) { unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK); libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); } for n in [libc::SO_SNDBUF, libc::SO_RCVBUF] { for b in [4 << 20, 1 << 20, 1 << 18] { if set(fd, libc::SOL_SOCKET, n, b) { break; } } } }
 
     #[repr(C)]
@@ -312,16 +323,23 @@ pub mod relay {
         hurry();
         let _ = line.set_read_timeout(Some(std::time::Duration::from_secs(5)));
         let fd = take(&line)?;
-        let (mut text, mut b) = (vec![], [0]);
-        while text.len() < 4096 && line.read(&mut b).ok()? == 1 && b[0] != b'\n' { text.push(b[0]); }
-        let known: Vec<SocketAddr> = String::from_utf8(text).ok()?.split(' ').filter_map(|a| a.parse().ok()).filter(|a: &SocketAddr| (47800..48900).contains(&a.port())).map(|a: SocketAddr| SocketAddr::new(match a.ip() { IpAddr::V4(v) => IpAddr::V6(v.to_ipv6_mapped()), v => v }, a.port())).collect();
+        let (mut known, mut text) = (vec![], vec![]);
         let (mut sock, mut again, mut answered) = (socket(0).ok()?, Again::default(), false);
         room(fd.as_raw_fd());
         line.set_nonblocking(true).ok()?;
         let mut b = vec![0u8; 2048];
         loop {
             wait(&[sock.as_raw_fd(), fd.as_raw_fd(), line.as_raw_fd()], 5_000_000);
-            if let Ok(0) = line.read(&mut b) { return None; }   // the app is gone
+            match line.read(&mut b) {
+                Ok(0) => return None,   // the app is gone
+                Ok(n) if text.len() < 4096 => text.extend(&b[..n]),
+                _ => {}
+            }
+            // Its addresses, and later perhaps some more.
+            if text.ends_with(b"\n") {
+                for a in String::from_utf8_lossy(&text).split_whitespace().filter_map(|a| a.parse().ok()).filter(|a: &SocketAddr| (47800..48900).contains(&a.port())).map(wide) { if !known.contains(&a) && known.len() < 24 { known.push(a); } }
+                text.clear();
+            }
             if !answered && again.now() && let Ok(s) = socket(0) { sock = s; }
             for _ in 0..256 {
                 match sock.recv_from(&mut b[1..]) {
