@@ -12,4 +12,10 @@ for n in range(3):
     check(f"ouverture immediate {n}", len(fr) >= 1 and (fr[-1]["w"], fr[-1]["h"]) == (cur["w"], cur["h"]), f"{len(fr)} images"); dump(f"tot{n}", fr)
     h.send("O", sid + 50, struct.pack("<Q", w["id"])); h.wait(lambda: h.frames.get(sid + 50)); time.sleep(.5); dump(f"ref{n}", h.frames.get(sid + 50, [])); h.send("X", sid + 50)
     h.send("X", sid); app.terminate(); h.wait(lambda: not any(x["id"] == w["id"] for x in h.windows))
-a = len(h.frames[sid]); h.close(); sys.exit(1 if fails else 0)
+a = len(h.frames[sid]); h.close()
+# The cursors of the theme take a while to be known: the list of windows does not wait for them, a cursor does (GNOME only tells it again once it changes).
+slow = os.environ["T"] + "/slow"; os.mkdir(slow); open(slow + "/gsettings", "w").write('#!/bin/sh\nsleep 1\nexec /usr/bin/gsettings "$@"\n'); os.chmod(slow + "/gsettings", 0o755)
+app = subprocess.Popen(["gnome-text-editor", "--standalone"], stderr=subprocess.DEVNULL); time.sleep(1.5)
+t = now(); h = Host(PATH=slow + ":" + os.environ["PATH"]); w = h.wait(lambda: h.windows and h.windows[0]); late = (now() - t) / 1000; check("la liste n'attend pas les curseurs", bool(w) and late < 900, f"{late:.0f} ms")
+h.send("O", 1, struct.pack("<Q", w["id"])); h.wait(lambda: h.frames.get(1)); h.send("M", 1, struct.pack("<ff", w["w"] / 2, w["h"] / 2)); h.wait(lambda: "text" in h.shapes); check("curseurs reconnus des le premier", "text" in h.shapes and "?" not in h.shapes, h.shapes)
+app.terminate(); h.close(); sys.exit(1 if fails else 0)
