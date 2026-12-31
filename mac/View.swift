@@ -128,7 +128,7 @@ class RemoteView: NSView, NSTextInputClient {
     /// The Mac goes on with what was being dragged here.
     func handedOver() { buttons = [] }
 
-    override func mouseMoved(with e: NSEvent) { if active && !waiting && !app.drops.busy { sendMove(e) }; showCursor() }
+    override func mouseMoved(with e: NSEvent) { if active && app.isConnected && !waiting && !app.drops.busy { sendMove(e) }; showCursor() }
     override func mouseDragged(with e: NSEvent) { if buttons.contains(0x110), takeOut(e) { return }; if pressed { afterFocus { [self] in sendMove(e) } } }
     override func rightMouseDragged(with e: NSEvent) { mouseDragged(with: e) }
     override func otherMouseDragged(with e: NSEvent) { mouseDragged(with: e) }

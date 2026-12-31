@@ -29,8 +29,6 @@ final class Microphone {
     /// macOS asks for its permission now, not in the middle of the first call. Nothing is opened.
     func hello() { connected = true; tell(); ask() }
     func bye() { connected = false; listen(false) }
-    /// Nothing goes through for now; the program of the PC still records.
-    func pause(_ yes: Bool) { if yes { close() } else if wanted, on, allowed, engine == nil { open() } }
 
     /// A program of the PC records, or not any more.
     func listen(_ yes: Bool) {

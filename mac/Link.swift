@@ -24,7 +24,7 @@ final class Link {
         }
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         p.arguments = ["-M", "-N", "-T", "-S", socket] + options + [host]; p.standardInput = FileHandle.nullDevice
-        p.terminationHandler = { _ in DispatchQueue.main.asyncAfter(deadline: .now() + 2) { holdMaster() } }
+        p.terminationHandler = { [from = Date()] _ in DispatchQueue.main.asyncAfter(deadline: .now() + (from.timeIntervalSinceNow < -10 ? 0 : 2)) { holdMaster() } }   // at once if it had worked
         do { try p.run(); master = p } catch { log("ssh: \(error)") }
     }
     /// Its connection is dead and SSH has not noticed: a new one, 2 s sooner than by itself.
@@ -168,7 +168,7 @@ final class Link {
         guard p === process, !locked({ ended }) else { return }
         var soon = false
         if let v = locked({ way?.up == true ? way : nil }) {
-            let s = v.state.silent / 1e6, yes = Link.answered, asked = yes < min(s, 5)
+            let s = v.state.silent / 1e6, yes = Link.answered, asked = yes < min(s - 1, 5)   // SSH, a second after the last word through UDP
             if s < 1 { wait(false); if Link.failures > 0 { Link.failures = 0 } }
             // Without SSH beside it the other end may be gone as well: it says something every second.
             let most = p.isRunning ? 5 : 3.5
@@ -244,7 +244,7 @@ final class Link {
 
     /// A message for reader.rs on the PC.
     func tell(_ o: [String: Any]) {
-        guard let d = try? JSONSerialization.data(withJSONObject: o), !away || o["launch"] == nil && o["type"] == nil && o["overview"] == nil else { return }
+        guard let d = try? JSONSerialization.data(withJSONObject: o) else { return }
         if dumpDir != nil { log("tell \(String(decoding: d, as: UTF8.self))") }
         send("J") { $0.append(d) }
     }
@@ -252,8 +252,8 @@ final class Link {
     func send(_ type: Character, _ sid: UInt32 = 0, _ build: (inout Data) -> Void = { _ in }) {
         var body = Data(); build(&body)
         if dumpDir != nil, "MBKAFR".contains(type) { log("send \(type) \(sid) \(body.map { String(format: "%02x", $0) }.joined())") }
-        // What a hand does in a window that says it is away is lost, as without a connection; except letting go of a key or a button.
-        if away, "MAFQlU".contains(type) || "KBd".contains(type) && body.last != 0 { return }
+        // What a hand does in a window that says it is away is lost, as without a connection; except letting go of a key or a button, and where.
+        if away, type == "A" || "KB".contains(type) && body.last != 0 { return }
         writer.async { [self] in
             guard let v = locked({ way?.up == true ? way : nil }) else {
                 var m = Data(); m.put(UInt32(body.count)); m.put(type.asciiValue!); m.put(sid); m.append(body)

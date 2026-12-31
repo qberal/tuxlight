@@ -432,10 +432,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
 
     /// Nothing goes through, not even SSH (Link): the windows say so when they would without a connection, but nothing is closed, the PC goes on from there.
     private func away(_ on: Bool) {
-        if on { menu?.cancel(); drops.left(); drops.bye(); dragged = nil; clipboard.bye(); clock = nil } else if clipboardHere { clipboard.hello() }
-        for m in mirrors.values where !m.info.popup { if on { m.suspend() } else { m.resume() } }
-        if on { releaseKeys() }
-        if microphoneHere { microphone.pause(on) }
+        if on { drops.left(); clipboard.bye() } else if clipboardHere { clipboard.hello() }
+        for m in mirrors.values where !m.info.popup { m.away(on) }
         desktop?.pause(on ? trouble : nil); tellWaiting(); publish()
     }
 
