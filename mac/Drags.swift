@@ -113,6 +113,8 @@ final class Drops {
 /// Files on their way to the PC, with a word in the window when it takes time.
 final class Upload {
     private typealias Link = Copies   // not the connection of the windows
+    private let mark = "tuxlight." + UUID().uuidString
+    private lazy var receiver = Copies.stoppable(mark)
     var done: (([String]?) -> Void)?
     private(set) var running = false
     private weak var view: RemoteView?
@@ -183,7 +185,7 @@ final class Upload {
             f?(paths)
         }
     }
-    func cancel() { stopped = true; part?.terminate() }
+    func cancel() { stopped = true; if part?.isRunning == true { Copies.stop(mark) }; part?.terminate() }
 
     func show() { guard pill == nil, let view else { return }; pill = Pill(in: view) { [weak self] in self?.cancel() }; tick() }
     private func tick() {

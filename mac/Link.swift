@@ -79,6 +79,7 @@ final class Link {
                 way.lock.lock()
                 if !way.open { way.held.append((kind, sid, d)); return way.lock.unlock() }
                 way.lock.unlock()
+                if kind == 0x56 || kind == 0x73 { link.locked { link.moved += 1 } }   // V, s
                 link.onMessage?(kind, sid, d)
             }
         }, c) else { return log("UDP: no way to the PC") }
@@ -124,7 +125,7 @@ final class Link {
         let fd = i.fileHandleForWriting.fileDescriptor, rfd = o.fileHandleForReading.fileDescriptor
         _ = fcntl(fd, F_SETNOSIGPIPE, 1)
         writer.sync { out = fd }
-        locked { way = nil; ended = false }
+        locked { way = nil; ended = false }; elsewhere()
         DispatchQueue.global(qos: .userInitiated).async { _ = Link.name }
         let t = Thread { [self] in
             while let h = Link.read(rfd, 9) {
@@ -164,8 +165,8 @@ final class Link {
     private func watch(_ p: Process) {
         guard p === process, !locked({ ended }) else { return }
         if let v = locked({ way?.up == true ? way : nil }) {
-            let s = v.state.silent / 1e6
-            if s < 1, Link.failures > 0 { Link.failures = 0 }
+            let state = v.state, s = state.silent / 1e6
+            if s < 1 { Link.failures = 0; crowd(state) }
             // Without SSH beside it the other end may be gone as well: it says something every second.
             if s > (p.isRunning ? 5 : 3.5) {
                 // Where it stops working again and again, SSH alone.
@@ -174,6 +175,22 @@ final class Link {
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.watch(p) }
+    }
+
+    /// The last key or click here, or picture of something that moves; pictures and sounds of this second.
+    private var used = 0.0, moved = 0
+    /// The shortest round trip on this network, and since when we are on it: the transport forgets its own after 20 s, a copy may last for hours.
+    private var best = Double.infinity, since = 0.0, crowded = false
+    func elsewhere() { best = .infinity; crowded = false; since = ProcessInfo.processInfo.systemUptime }
+    /// Copies fill the queue of the router, and keys and pictures wait in it. While this app is in use they are asked to give way, every second.
+    private func crowd(_ s: TuxlightState) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - since > 21 { best = min(best, s.best_rtt) }
+        let late = (s.rtt - min(best, s.best_rtt)) / 1000
+        // A cursor that blinks does not count.
+        let here = locked { if moved > 9 { used = now }; moved = 0; return now - used < 8 }
+        crowded = here && (crowded || late > 30)
+        if crowded, FileManager.default.fileExists(atPath: Copies.own) { Signal.giveWay.send("\(Int(late))") }
     }
 
     func stop() {
@@ -204,6 +221,7 @@ final class Link {
 
     func send(_ type: Character, _ sid: UInt32 = 0, _ build: (inout Data) -> Void = { _ in }) {
         var body = Data(); build(&body)
+        if "MBKA".contains(type) { locked { used = ProcessInfo.processInfo.systemUptime } }
         if dumpDir != nil, "MBKAFR".contains(type) { log("send \(type) \(sid) \(body.map { String(format: "%02x", $0) }.joined())") }
         writer.async { [self] in
             guard let v = locked({ way?.up == true ? way : nil }) else {
