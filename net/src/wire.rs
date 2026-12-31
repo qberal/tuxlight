@@ -20,8 +20,8 @@ const ALL: u8 = 255;
 enum Way {
     /// `peer`: who answers. The PC only knows its Mac by this.
     Direct { sock: Mutex<Arc<UdpSocket>>, known: Vec<SocketAddr> },
-    /// Through Tuxlight (see `relay`): datagrams of u8 which address, packet.
-    Relayed { fd: OwnedFd, line: UnixStream },
+    /// Through Tuxlight (see `relay`): datagrams of u8 which address, packet. `_theirs`: its end, open here too.
+    Relayed { fd: OwnedFd, _theirs: OwnedFd, line: UnixStream },
 }
 
 pub struct Wire {
@@ -147,7 +147,7 @@ impl Wire {
     pub fn call(known: Vec<SocketAddr>, keys: &[u8; 64], relay: Option<&str>, heard: impl Fn(Event) + Send + 'static) -> std::io::Result<Arc<Wire>> {
         // Nobody at the other end of the relay any more: straight there.
         let way = match relay.and_then(|path| relay::ask(path, &known).ok()) {
-            Some((fd, line)) => Way::Relayed { fd, line },
+            Some((fd, _theirs, line)) => Way::Relayed { fd, _theirs, line },
             None => Way::Direct { sock: Mutex::new(Arc::new(socket(0)?)), known: known.into_iter().map(wide).collect() },
         };
         Self::new(way, keys, true, heard)
@@ -273,8 +273,9 @@ pub mod relay {
     use super::*;
     use std::{io::{Read, Write}, os::unix::net::UnixListener};
 
-    /// A pair of sockets, one end of which goes to the relay with the addresses.
-    pub(super) fn ask(path: &str, known: &[SocketAddr]) -> std::io::Result<(OwnedFd, UnixStream)> {
+    /// A pair of sockets, one end of which goes to the relay with the addresses. It stays open here as well: until the relay takes it, macOS
+    /// believes that nobody wants it, and shuts it as soon as any program closes a socket of that kind.
+    pub(super) fn ask(path: &str, known: &[SocketAddr]) -> std::io::Result<(OwnedFd, OwnedFd, UnixStream)> {
         let line = UnixStream::connect(path)?;
         let mut f = [0; 2];
         if unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, f.as_mut_ptr()) } != 0 { return Err(std::io::Error::last_os_error()); }
@@ -282,7 +283,7 @@ pub mod relay {
         for x in f { room(x); }
         give(&line, theirs.as_raw_fd())?;
         tell(&line, known)?;
-        Ok((mine, line))
+        Ok((mine, theirs, line))
     }
     pub(super) fn tell(mut line: &UnixStream, known: &[SocketAddr]) -> std::io::Result<()> { line.write_all((known.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(" ") + "\n").as_bytes()) }
     fn room(fd: RawFd) { unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK); libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC); } for n in [libc::SO_SNDBUF, libc::SO_RCVBUF] { for b in [4 << 20, 1 << 20, 1 << 18] { if set(fd, libc::SOL_SOCKET, n, b) { break; } } } }
@@ -319,7 +320,7 @@ pub mod relay {
         std::thread::Builder::new().name("relay".into()).spawn(move || for s in l.incoming().flatten() { std::thread::spawn(move || serve(s)); })?;
         Ok(())
     }
-    fn serve(mut line: UnixStream) -> Option<()> {
+    pub(super) fn serve(mut line: UnixStream) -> Option<()> {
         hurry();
         let _ = line.set_read_timeout(Some(std::time::Duration::from_secs(5)));
         let fd = take(&line)?;
@@ -412,6 +413,23 @@ mod tests {
             mac.close(); pc.close();
             let _ = std::fs::remove_file(path);
         }
+    }
+    /// The relay is slow to take the socket, and meanwhile somebody closes another.
+    #[test]
+    fn on_its_way() {
+        let path = format!("{}/tl-way-{}", std::env::temp_dir().display(), std::process::id());
+        let door = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let k = keys();
+        let (pc, port) = Wire::serve(&k, |_| {}).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mac = Wire::call(vec![SocketAddr::from(([127, 0, 0, 1], port))], &k, Some(&path), move |e| { let _ = tx.send(e); }).unwrap();
+        drop(UnixStream::pair().unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+        let line = door.accept().unwrap().0;
+        std::thread::spawn(move || relay::serve(line));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(Event::Up));
+        mac.close(); pc.close();
+        let _ = std::fs::remove_file(path);
     }
     #[test]
     fn direct() { talk(false) }
