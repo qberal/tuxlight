@@ -145,6 +145,51 @@ fn strangers() {
     assert_eq!(w.ends[0].events.len(), 1);
 }
 
+/// Nothing gets through for a second; somebody typed meanwhile, sees nothing and waits. As soon as one end hears the other again the rest does not wait for a
+/// timer: from that word to the picture of the last key, twice there and back at most. And if only the way to the Mac is dead, what the PC hears does not make
+/// it send a handful of packets each time.
+#[test]
+fn back_after_a_cut() {
+    let dead = |w: Way| Way { lose: 1., burst: 1., ..w };
+    for (name, down, up) in NETS {
+        let mut late = vec![];
+        for seed in 1..=15u64 {
+            let mut w = World::new(down, up, seed);
+            let from = w.now + 2000 * MS + seed * 37 * MS; let over = from + 1000 * MS;
+            let (mut next, mut said, mut pcs, mut words, mut heard) = (w.now, 0u32, vec![], 0, None);
+            'w: loop {
+                assert!(w.now < over + 10_000 * MS, "{name}, seed {seed}");
+                w.net.way = if w.now >= from && w.now < over { [dead(up), dead(down)] } else { [up, down] };
+                if w.now >= next && w.now < from + 300 * MS { said += 1; w.ends[1].say(b'K', said, &[&[0; 5]]); next += 100 * MS; }
+                while pcs.first().is_some_and(|p: &(Us, u32)| p.0 <= w.now) { let n = pcs.remove(0).1; w.ends[0].show(w.now, 1, false, &[&n.to_le_bytes(), &[1; 2500]]); }
+                let until = (w.now + MS).min(if w.now < from { from } else if w.now < over { over } else { Us::MAX });
+                let got = w.step(until);
+                let n = w.ends[0].counts.received + w.ends[1].counts.received;
+                if w.now < over + down.delay.max(up.delay) { words = n; } else if n > words { heard.get_or_insert(w.now); }
+                for (_, x) in got { match x {
+                    Event::Message { kind: b'K', sid, .. } => pcs.push((w.now + 12 * MS, sid)),
+                    Event::Message { kind: b'V', body, .. } if body[..4] == said.to_le_bytes() && let Some(h) = heard => { late.push((w.now - h) as f64 / 1000. - 12.); break 'w; }
+                    _ => {}
+                } }
+            }
+        }
+        let most = (2 * (down.delay + up.delay) + down.jitter + up.jitter) as f64 / 1000. + 20.;
+
+        let mut w = World::new(down, up, 1);
+        w.ends[1].say(b'K', 0, &[]);
+        let wait = |w: &mut World, ms: Us| { let t = w.now + ms * MS; while w.now < t { w.step(t); } };
+        wait(&mut w, 1000);
+        w.net.way[1] = dead(down);
+        w.ends[0].show(w.now, 1, true, &[&[1; 900]]);
+        let before = [w.ends[0].counts.sent, w.ends[0].counts.received];
+        for i in 1..=20 { w.ends[1].say(b'K', i, &[&[0; 5]]); wait(&mut w, 100); }
+        let [sent, words] = [w.ends[0].counts.sent - before[0], w.ends[0].counts.received - before[1]];
+        println!("{name:16} : {:5.1} ms, max {:5.1}, limit {most:3.0}; one way: {words} words heard, {sent} packets sent", q(&late, 0.5), q(&late, 1.));
+        assert!(q(&late, 0.5) < most, "{name}");
+        assert!(sent <= 2 * words + 8, "{name}");
+    }
+}
+
 /// What a hand feels. A key goes to the PC, its picture is there 12 ms later; then a scroll, 60 pictures a second if there is room.
 /// Pictures made small for a speed that was guessed wrong: how long until it is right?
 #[test]

@@ -471,6 +471,7 @@ impl Core {
         self.counts.received += 1;
         if self.counts.received == 1 { self.spare_probe = 1; }   // does it hear us as well?
         self.counts.bytes_in += (body.len() + 24) as u64;
+        let silence = now.saturating_sub(self.heard);
         self.heard = now;
         // In its place among those that arrived.
         let i = self.seen.partition_point(|r| r.0 <= n);
@@ -514,6 +515,9 @@ impl Core {
             };
             if ok.is_none() { break; }
         }
+        // It is heard again: what was lost meanwhile goes once more at once, not when the timer rings, and the tries after that one do not wait long
+        // either. Not all from the start: if only the way there is dead, every word heard would bring a handful.
+        if self.tries > 0 && silence > self.pace.patience() { (self.tries, self.asked) = (self.tries.min(2), 0); }
         if asks {
             self.news += 1;
             // At once when it matters; else a few at a time.
