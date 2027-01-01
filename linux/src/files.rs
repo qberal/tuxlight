@@ -26,11 +26,12 @@ pub fn real(p: &str) -> PathBuf {
     let home = crate::apps::home();
     let same = |a: &str, b: &str| a.nfc().eq(b.nfc());
     if home.join(p).exists() { return home.join(p); }
-    p.split('/').filter(|n| !n.is_empty()).fold(if p.starts_with('/') { "/".into() } else { home }, |at, n| {
+    let at = p.split('/').filter(|n| !n.is_empty()).fold(if p.starts_with('/') { "/".into() } else { home }, |at, n| {
         if at.join(n).exists() { return at.join(n); }
         let known = fs::read_dir(&at).ok().and_then(|d| d.flatten().find(|e| e.file_name().to_str().is_some_and(|m| same(m, n))));
         known.map_or(at.join(n), |e| e.path())
-    })
+    });
+    elsewhere(&at).unwrap_or(at)
 }
 
 pub fn path_of(uri: &str) -> Option<PathBuf> {
@@ -56,12 +57,35 @@ pub fn seen(p: &Path) -> Option<String> {
 
 /// A new folder for files that only pass by here on their way to the Mac. Those of the day before go away.
 pub fn passing() -> io::Result<PathBuf> {
-    let all = crate::apps::home().join(".cache/tuxlight/vers-le-mac");
+    let all = crate::apps::home().join(PASSING);
     fs::create_dir_all(&all)?;
     for e in fs::read_dir(&all)?.flatten() { if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 86400)) { let _ = fs::remove_dir_all(e.path()); } }
     let d = all.join(format!("{:x}", crate::proto::now_us()));
     fs::create_dir(&d)?;
     Ok(d)
+}
+
+/// As `seen`, for a file to open there. A large one from elsewhere, another disk, stays where it is: the link left in its place only means
+/// something to us (`elsewhere`), and share.rs reads the file itself. Still copied: small ones, those of /tmp, which may go away before the
+/// Mac is done with them, and those that GNOME shows in /run/user (an archive, a network), which may only be read from end to end.
+pub fn lent(p: &Path) -> Option<String> {
+    let home = crate::apps::home();
+    let copied = [&home, &std::env::temp_dir(), Path::new("/run/user")].iter().any(|d| p.starts_with(d));
+    if copied || !fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() >= LARGE) { return seen(p); }
+    let (_, mut mark) = (fs::File::open(p).ok()?, OsString::from(MARK));
+    mark.push(fs::canonicalize(p).ok()?);
+    let to = passing().ok()?.join(p.file_name()?);
+    std::os::unix::fs::symlink(mark, &to).map_err(|e| log!("a file could not be shown: {e}")).ok()?;
+    Some(to.strip_prefix(&home).ok()?.to_str()?.to_string())
+}
+const LARGE: u64 = 16 << 20;
+const MARK: &str = "tuxlight:";
+const PASSING: &str = ".cache/tuxlight/vers-le-mac";
+/// Where the file is that `lent` left there.
+pub fn elsewhere(p: &Path) -> Option<PathBuf> {
+    if !p.parent()?.parent()?.ends_with(PASSING) { return None; }
+    let to = fs::read_link(p).ok()?.into_os_string().into_vec();
+    Some(OsString::from_vec(to.strip_prefix(MARK.as_bytes())?.to_vec()).into())
 }
 
 /// What the extension read of a drag in GNOME, for the Mac: files, addresses, text. Nothing when the drag is over, or only means something to its app.

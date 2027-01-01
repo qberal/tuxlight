@@ -25,6 +25,8 @@ def ask(what, answer, **more):
 win = lambda *w: next((x for x in h.windows if any(k.lower() in (x["title"] + x["appId"]).lower() for k in w) and not x["popup"]), None)
 o, d, p = ask([mine], dict(pc=[])); check("demande au Mac", bool(o and o["files"] == [{"path": ".cache/tuxlight/essai ouvrir é.pdf", "type": PDF}]), (o, d)); time.sleep(1.2); check("rien ne s'ouvre ici", not win("evince", "essai ouvrir"), [w["title"] for w in h.windows])
 o, d, p = ask([out], dict(pc=[])); f = o and HOME + "/" + o["files"][0]["path"]; check("hors du dossier : une copie en lecture seule", bool(f and open(f, "rb").read() == pdf and os.stat(f).st_mode & 0o222 == 0), (f, d))
+big = f"/var/tmp/tuxlight-essai-{os.getpid()}.pdf"; open(big, "wb").write(pdf); os.truncate(big, 3 << 30)   # elsewhere, neither home nor /tmp; takes no room
+o, d, p = ask([big], dict(pc=[])); f = o and o["files"][0]["path"]; check("grand fichier d'un autre disque : pas de copie", bool(f and os.readlink(HOME + "/" + f) == "tuxlight:" + big), (f, d)); os.remove(big)
 o, d, p = ask([mine], dict(pc=[0])); t = time.monotonic(); w = h.wait(lambda: win("evince", "essai ouvrir"), 8); check("le PC l'ouvre", bool(w), w and (w["title"], w["appId"], f"{(time.monotonic() - t) * 1000:.0f} ms")); check("devant", bool(h.wait(lambda: win("evince", "essai ouvrir")["focus"], 2)))
 if w: h.send("Q", 0, struct.pack("<Q", w["id"])); h.wait(lambda: not win("evince", "essai ouvrir"), 3)
 o, d, p = ask([mine, text], dict(pc=[1]), launch=True); check("deux fichiers, un ici", bool(o and len(o["files"]) == 2 and h.wait(lambda: win("notes.txt"), 8)), (o and [f["type"] for f in o["files"]], [w["title"] for w in h.windows])); check("pas l'autre", not win("evince", "essai ouvrir"))

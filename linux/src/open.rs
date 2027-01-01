@@ -97,7 +97,7 @@ fn asks(mut c: UnixStream) -> io::Result<()> {
     let strings = |k: &str| o[k].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect::<Vec<_>>();
     let (paths, types, urls) = (strings("files"), strings("types"), strings("urls"));
     let seen: Vec<Json> = paths.iter().zip(&types).map(|(p, t)| {
-        let there = files::seen(Path::new(p));
+        let there = files::lent(Path::new(p));
         // A copy, not the file: nobody should think that what is written in it is kept.
         if let Some(r) = &there && !Path::new(p).starts_with(apps::home()) { let _ = fs::set_permissions(apps::home().join(r), fs::Permissions::from_mode(0o444)); }
         json!({"path": there, "type": t})

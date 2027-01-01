@@ -6,7 +6,7 @@
 //! them as two characters, Linux programs write one; both are found, one is written. Every write is on the disk side of the
 //! kernel before it is answered, so nothing waits here when the connection drops.
 
-use crate::log;
+use crate::{files, log};
 use std::{
     collections::{HashMap, VecDeque},
     ffi::{CString, OsStr, OsString},
@@ -26,13 +26,13 @@ const LITTER: usize = 64 << 20; // memory for what macOS scatters
 type Code = u32;
 type Answer = Result<(), Code>;
 const PERM: Code = 1; const NOENT: Code = 2; const IO: Code = 5; const ACCES: Code = 13; const EXIST: Code = 17; const NOTDIR: Code = 20; const ISDIR: Code = 21; const INVAL: Code = 22;
-const NOSPC: Code = 28; const NAMETOOLONG: Code = 63; const STALE: Code = 70; const NOTSUPP: Code = 10004; const BAD_COOKIE: Code = 10003;
+const XDEV: Code = 18; const NOSPC: Code = 28; const NAMETOOLONG: Code = 63; const STALE: Code = 70; const NOTSUPP: Code = 10004; const BAD_COOKIE: Code = 10003;
 
 fn code(e: io::Error) -> Code {
     match e.raw_os_error() {
         Some(libc::ENOENT) => NOENT, Some(libc::EPERM) => PERM, Some(libc::EACCES) => ACCES, Some(libc::EEXIST) => EXIST, Some(libc::ENOTDIR) => NOTDIR, Some(libc::EISDIR) => ISDIR,
         Some(libc::EINVAL) => INVAL, Some(libc::EFBIG) => 27, Some(libc::ENOSPC) => NOSPC, Some(libc::EROFS) => 30, Some(libc::ENAMETOOLONG) => NAMETOOLONG, Some(libc::ENOTEMPTY) => 66, Some(libc::EDQUOT) => 69,
-        Some(libc::EXDEV) => 18, _ => IO,
+        Some(libc::EXDEV) => XDEV, _ => IO,
     }
 }
 
@@ -162,17 +162,17 @@ impl Share {
     fn attributes(&self, o: &mut Out, id: u64, who: (u32, u32)) -> Answer {
         let mut t = self.tree();
         if let Some(l) = t.litter(id) { let (n, mode, time) = (l.data.len() as u64, l.mode, l.time); fattr(o, 1, mode, 1, who, n, n, 0, 1 << 63 | id, [time; 3]); return Ok(()); }
-        let p = t.path(id)?;
+        let (p, rights) = there(t.path(id)?);
         drop(t);
         let m = fs::symlink_metadata(&p).map_err(|e| if code(e) == NOENT { STALE } else { IO })?;
-        self.known(o, &m, who);
+        self.known(o, &m, rights, who);
         Ok(())
     }
-    fn known(&self, o: &mut Out, m: &fs::Metadata, who: (u32, u32)) {
+    fn known(&self, o: &mut Out, m: &fs::Metadata, rights: u32, who: (u32, u32)) {
         let k = m.file_type();
         let kind = if k.is_file() { 1 } else if k.is_dir() { 2 } else if k.is_block_device() { 3 } else if k.is_char_device() { 4 } else if k.is_symlink() { 5 } else if k.is_socket() { 6 } else { 7 };
         let dev = m.rdev();
-        fattr(o, kind, m.mode() & 0o7777, m.nlink() as u32, who, m.len(), m.blocks() * 512, (libc::major(dev) as u64) << 32 | libc::minor(dev) as u64, m.ino() ^ m.dev().rotate_left(40),
+        fattr(o, kind, m.mode() & rights, m.nlink() as u32, who, m.len(), m.blocks() * 512, (libc::major(dev) as u64) << 32 | libc::minor(dev) as u64, m.ino() ^ m.dev().rotate_left(40),
               [Time(m.atime(), m.atime_nsec() as u32), Time(m.mtime(), m.mtime_nsec() as u32), Time(m.ctime(), m.ctime_nsec() as u32)]);
     }
     /// post_op_attr
@@ -238,8 +238,9 @@ impl Share {
                 *tail = Tail::After(id);
                 let mut t = self.tree();
                 let may = if t.litter(id).is_some() { 63 } else {
-                    let p = c(&t.path(id)?)?;
-                    let can = |m| unsafe { libc::access(p.as_ptr(), m) } == 0;
+                    let (p, rights) = there(t.path(id)?);
+                    let p = c(&p)?;
+                    let can = |m| (m == libc::R_OK || rights != LENT) && unsafe { libc::access(p.as_ptr(), m) } == 0;
                     (if can(libc::R_OK) { 1 } else { 0 }) | if can(libc::W_OK) { 4 | 8 | 16 } else { 0 } | if can(libc::X_OK) { 2 | 32 } else { 0 }
                 };
                 drop(t);
@@ -270,7 +271,7 @@ impl Share {
                     Ok((k, k == d.len()))
                 })?;
                 let (got, end) = match p { Place::Memory(r) => r, Place::Disk(p) => {
-                    let f = file(&p, false)?;
+                    let f = file(&there(p).0, false)?;
                     let mut got = 0;
                     while got < n { match f.read_at(&mut b[got..], at + got as u64) { Ok(0) => break, Ok(k) => got += k, Err(e) if e.kind() == io::ErrorKind::Interrupted => {} Err(e) => return Err(code(e)) } }
                     (got, at + got as u64 >= f.metadata().map_err(code)?.len())
@@ -355,7 +356,9 @@ impl Share {
                 let mut t = self.tree();
                 if is_litter(&name) || t.litter(id).is_some() { return Err(NOTSUPP); }
                 let (p, _) = t.real(folder, &name)?;
-                fs::hard_link(t.path(id)?, p).map_err(code)?;
+                let from = t.path(id)?;
+                if files::elsewhere(&from).is_some() { return Err(XDEV); }
+                fs::hard_link(from, p).map_err(code)?;
                 drop(t);
                 self.after(o, id, who);
                 self.changed(o, folder, None, who);
@@ -407,7 +410,7 @@ impl Share {
             l.time = now();
             Ok(())
         })?;
-        if let Place::Disk(p) = p { apply(&p, s) } else { Ok(()) }
+        if let Place::Disk(p) = p { if files::elsewhere(&p).is_some() { return Err(ACCES); } apply(&p, s) } else { Ok(()) }
     }
     /// Something done at once with a file kept in memory, or where the file is on the disk. Holds the lock only meanwhile.
     fn place<T>(&self, id: u64, f: impl FnOnce(&mut Litter, usize) -> Result<T, Code>) -> Result<Place<T>, Code> {
@@ -459,6 +462,7 @@ impl Share {
             return Ok(());
         }
         let ((p, from), (q, to)) = (t.real(old.0, &old.1)?, t.real(new.0, &new.1)?);
+        if a != b && files::elsewhere(&p).is_some() { return Err(XDEV); } // the Mac copies it then
         fs::rename(&p, &q).map_err(code)?;
         t.litter.remove(&(b, to.clone()));
         if (a, &from) != (b, &to) { t.renamed((a, from), (b, to)); }
@@ -488,12 +492,13 @@ impl Share {
             let id = match name.to_str() { Some(".") => folder, Some("..") => t.nodes.get(&folder).map_or(ROOT, |n| n.0), _ => t.id(folder, name) };
             drop(t);
             at += 1;
-            let Ok(m) = fs::symlink_metadata(dir.join(name)) else { continue }; // gone meanwhile
+            let (p, rights) = there(dir.join(name));
+            let Ok(m) = fs::symlink_metadata(p) else { continue }; // gone meanwhile
             o.u32(1);
             o.u64(m.ino() ^ m.dev().rotate_left(40));
             o.bytes(name.as_bytes());
             o.u64(at as u64);
-            if plus { o.u32(1); self.known(o, &m, who); o.u32(1); o.bytes(&id.to_be_bytes()); }
+            if plus { o.u32(1); self.known(o, &m, rights, who); o.u32(1); o.bytes(&id.to_be_bytes()); }
             if o.0.len() + 128 > most { // the page is full: this one goes on the next
                 o.0.truncate(before);
                 if at == from as usize + 1 { return Err(10005); }
@@ -567,6 +572,9 @@ impl Share {
 }
 
 enum Place<T> { Memory(T), Disk(PathBuf) }
+/// Where a file is read, and the rights it may show. One that files.rs lends from elsewhere is only read: to all the rest it is a link that leads nowhere.
+fn there(p: PathBuf) -> (PathBuf, u32) { files::elsewhere(&p).map_or((p, 0o7777), |q| (q, LENT)) }
+const LENT: u32 = 0o444;
 enum Tail { None, After(u64), Changed(u64), Two(u64, u64), Linked(u64, u64) }
 
 #[allow(clippy::too_many_arguments)]
@@ -593,6 +601,51 @@ fn file(p: &Path, write: bool) -> Result<fs::File, Code> {
     }.map_err(code)?;
     let m = f.metadata().map_err(code)?;
     if m.is_file() { Ok(f) } else { Err(if m.is_dir() { ISDIR } else { INVAL }) }
+}
+
+#[cfg(test)]
+mod lent {
+    use super::*;
+
+    /// A large file from another disk, opened on the Mac: not copied, read where it is, and nothing the Mac does changes it.
+    #[test]
+    fn read_where_it_is() {
+        let all = PathBuf::from(format!("/var/tmp/tl-lent-{}", std::process::id())); // not /tmp: copied
+        let (home, film) = (all.join("home"), all.join("été.mkv"));
+        fs::create_dir_all(&home).unwrap();
+        let data: Vec<u8> = (0..17u32 << 18).flat_map(u32::to_le_bytes).collect();
+        fs::write(&film, &data).unwrap();
+        unsafe { std::env::set_var("HOME", &home) };
+        let told = files::lent(&film).unwrap();
+        assert!(fs::symlink_metadata(home.join(&told)).unwrap().is_symlink());
+        assert_eq!(files::real(&told.nfd().collect::<String>()), film);
+
+        let tree = Tree { root: home.clone(), nodes: HashMap::new(), ids: HashMap::new(), litter: HashMap::new(), last: ROOT, lists: VecDeque::new() };
+        let share = Share { tree: Mutex::new(tree), boot: 0, owner: Mutex::new((501, 20)) };
+        let (up, name) = told.rsplit_once('/').unwrap();
+        let folder = up.split('/').fold(ROOT, |at, n| share.look(at, OsStr::new(n)).unwrap());
+        let id = share.look(folder, OsStr::new(name)).unwrap();
+        let call = |n, more: &dyn Fn(&mut Out)| { let mut o = Out::default(); o.bytes(&id.to_be_bytes()); more(&mut o); let r = share.nfs(n, &mut In(&o.0), (501, 20)).unwrap(); (u32::from_be_bytes(r[..4].try_into().unwrap()), r) };
+        let number = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
+
+        let (e, r) = call(1, &|_| {}); // GETATTR: a file, for reading, of that size
+        assert_eq!((e, number(&r[4..]), number(&r[8..]), number(&r[28..]) as usize), (0, 1, 0o444, data.len()));
+        let (e, r) = call(4, &|o| o.u32(63)); // ACCESS
+        assert_eq!((e, number(&r[r.len() - 4..])), (0, 1));
+        let (e, r) = call(6, &|o| { o.u64(16 << 20); o.u32(4096); }); // READ
+        assert!(e == 0 && r[r.len() - 4096..] == data[16 << 20..][..4096]);
+        let mut list = Out::default();
+        share.list(&mut list, folder, 0, 0, MOST, true, (501, 20)).unwrap();
+        assert!(list.0.windows(8).any(|w| w == [0, 0, 0, 1, 0, 0, 1, 0o44])); // READDIRPLUS says the same: a file, 0444
+
+        assert_ne!(call(7, &|o| { o.u64(0); o.u32(4); o.u32(2); o.bytes(b"oups"); }).0, 0); // WRITE
+        assert_eq!(share.set(id, &Set { size: Some(0), ..Default::default() }), Err(ACCES));
+        assert_eq!(share.set(id, &Set { mode: Some(0o600), ..Default::default() }), Err(ACCES));
+        assert_eq!(share.rename(folder, name.into(), ROOT, name.into()), Err(XDEV));
+        assert_eq!(call(15, &|o| { o.bytes(&ROOT.to_be_bytes()); o.bytes(b"dur"); }).0, XDEV); // LINK
+        assert!(fs::read(&film).unwrap() == data && fs::metadata(&film).unwrap().mode() & 0o777 != 0o444);
+        fs::remove_dir_all(all).unwrap();
+    }
 }
 
 pub fn serve(socket: &str, folder: Option<&str>) -> io::Result<()> {
