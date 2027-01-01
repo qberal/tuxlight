@@ -313,14 +313,21 @@ final class Fetch {
         tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar"); tar.arguments = ["-xf", "-", "-C", to.path]
         ssh.standardInput = ask; ssh.standardOutput = archive; tar.standardInput = archive
         self.ssh = ssh
+        let told = Pipe(); tar.standardError = told; tar.arguments? += ["--options", "!mac-ext"]   // see join
         let began = Date()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             var found: [URL] = []
             do {
                 try fm.createDirectory(at: to, withIntermediateDirectories: true); try ssh.run(); try tar.run()
                 try ask.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(paths)); try ask.fileHandleForWriting.close()
+                let said = String(decoding: told.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
                 ssh.waitUntilExit(); tar.waitUntilExit()
-                if ssh.terminationStatus == 0, tar.terminationStatus == 0 { found = paths.indices.compactMap { (try? fm.contentsOfDirectory(at: to.appendingPathComponent("\($0)"), includingPropertiesForKeys: nil))?.first } }
+                if ssh.terminationStatus == 0, tar.terminationStatus == 0 || Fetch.onlyMetadata(said) {
+                    Fetch.join(to.path)
+                    // FileManager never lists a ._name, not even one that was dragged by itself.
+                    found = zip(paths.indices, paths).compactMap { n, p in let d = to.appendingPathComponent("\(n)"), f = d.appendingPathComponent((p as NSString).lastPathComponent); return (try? fm.contentsOfDirectory(at: d, includingPropertiesForKeys: nil))?.first ?? (fm.fileExists(atPath: f.path) ? f : nil) }
+                }
+                if !said.isEmpty { trace("files: \(said.prefix(300))") }
             } catch { log("files: \(error.localizedDescription)"); if ssh.isRunning { ssh.terminate() } }
             let ok = found.count == paths.count
             DispatchQueue.main.async { [self] in
@@ -331,6 +338,25 @@ final class Fetch {
             }
         }
     }
+    /// What a Mac knew of a file besides its content is in ._name on a disk that cannot hold it. Left alone, the tar of macOS gives that to
+    /// whichever file comes next, and fails when none does. Now each comes like any file; tar joins those that come after their file, the
+    /// others are joined here. One that is something else, or damaged, stays beside.
+    private static func join(_ folder: String) {
+        var root = [strdup(folder), nil]; defer { free(root[0]) }
+        guard let all = fts_open(&root, FTS_PHYSICAL | FTS_NOCHDIR | FTS_NOSTAT, nil) else { return }
+        defer { fts_close(all) }
+        while let e = fts_read(all) {
+            guard strstr(e.pointee.fts_path, "/._") != nil else { continue }
+            let side = String(cString: e.pointee.fts_path), name = (side as NSString).lastPathComponent, up = (side as NSString).deletingLastPathComponent, file = up + "/" + name.dropFirst(2)
+            var a = stat(), b = stat(), c = stat()
+            guard name.hasPrefix("._"), name != "._", lstat(side, &a) == 0, a.st_mode & S_IFMT == S_IFREG, lstat(file, &b) == 0, b.st_mode & S_IFMT == S_IFREG || b.st_mode & S_IFMT == S_IFDIR, lstat(up, &c) == 0,
+                  copyfile(side, file, nil, copyfile_flags_t(COPYFILE_UNPACK | COPYFILE_XATTR | COPYFILE_ACL | COPYFILE_NOFOLLOW)) == 0 else { continue }
+            unlink(side)
+            for (p, s) in [(file, b), (up, c)] { utimensat(AT_FDCWD, p, [s.st_atimespec, s.st_mtimespec], 0) }
+        }
+    }
+    /// A damaged ._name after its file: tar says so, but everything is there.
+    private static func onlyMetadata(_ said: String) -> Bool { !said.isEmpty && said.split(separator: "\n").allSatisfy { $0.contains(": Failed to restore metadata") || $0.hasPrefix("tar: Error exit delayed") } }
     /// Main thread.
     func then(_ f: @escaping ([URL]?) -> Void) { if over { f(urls) } else { after.append(f); start() } }
     func cancel() { stopped = true; if over { try? FileManager.default.removeItem(at: to) } else if ssh?.isRunning == true { ssh?.terminate() } }
