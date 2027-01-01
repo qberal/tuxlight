@@ -1,5 +1,9 @@
 //! The clipboard, shared with the Mac through GNOME's own remote desktop session: no extension needed.
 //! On the wire (kind T, both ways): pieces of u8 what, u32 length, bytes. 1 text, 2 HTML, 3 PNG; text or PNG comes first.
+//! Last, 8: the number of this copy (u32), higher each time. A large one is slower than the keys and than a small one copied after it, so it is
+//! said before it comes (kind i: its number, then a u8 for each of its pieces; only the number: it will not come after all). When something was
+//! copied since, on either side, it comes too late and is left aside. The Mac says that it looks at the numbers with a 1 after the u8 of t.
+//! Without numbers the last one that arrives wins.
 
 use crate::{log, proto::{Fields, send}};
 use std::{
@@ -9,7 +13,7 @@ use std::{
     io::{Read, Write},
     os::fd::{AsRawFd, OwnedFd},
     path::PathBuf,
-    sync::{Arc, mpsc::{self, RecvTimeoutError, Sender}},
+    sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}, mpsc::{self, RecvTimeoutError, Sender}},
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -23,23 +27,34 @@ const TEXT: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"
 const SECRET: &str = "x-kde-passwordManagerHint";
 /// Apps often take the clipboard several times in a row: only the last one counts.
 const SETTLE: Duration = Duration::from_millis(80);
+/// Larger ones let the keys pass.
+const LARGE: usize = 4096;
+/// The Mac looks at the numbers: a small copy need not wait for a large one before it.
+static NUMBERS: AtomicBool = AtomicBool::new(false);
+pub fn aside(size: usize, behind: bool) -> bool { size > LARGE || behind && !NUMBERS.load(Relaxed) }
 
 pub enum Event {
-    On(bool),
+    /// Share it or not; whether the Mac looks at the numbers.
+    On(bool, bool),
     /// Somebody copied something: its types, and whether it was us.
     Owner(Vec<String>, bool),
     /// An app pastes what the Mac copied: type, serial.
     Asked(String, u32),
     Mac(Vec<u8>),
+    /// A large copy of the Mac is on its way.
+    Coming(Vec<u8>),
 }
 
 type Piece = (u8, Arc<Vec<u8>>);
-struct Board { bus: Connection, session: String, held: Vec<Piece>, last: u64 }
+/// `old`: something was copied here since.
+struct Coming { no: u32, old: bool }
+/// `newest`: the last number of the Mac. `said`: ours.
+struct Board { bus: Connection, session: String, held: Vec<Piece>, last: u64, newest: u32, said: u32, coming: Option<Coming> }
 
 pub fn start(bus: Connection, session: String) -> Sender<Event> {
     let (tx, rx) = mpsc::channel();
     let run = move || {
-        let (mut b, mut on, mut types, mut due) = (Board { bus, session, held: vec![], last: 0 }, false, vec![], None::<Instant>);
+        let (mut b, mut on, mut types, mut due) = (Board { bus, session, held: vec![], last: 0, newest: 0, said: 0, coming: None }, false, vec![], None::<Instant>);
         let mut since = None::<Instant>;   // never disabled again: Mutter 46 then refuses to enable it a second time
         loop {
             let e = match due {
@@ -47,17 +62,24 @@ pub fn start(bus: Connection, session: String) -> Sender<Event> {
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match e {
-                Ok(Event::On(want)) => {
+                Ok(Event::On(want, numbers)) => {
+                    NUMBERS.store(numbers, Relaxed);
+                    if !want { b.coming = None; b.newest = 0; }
                     if want && since.is_none() && b.call("EnableClipboard", &(HashMap::<&str, Value>::new(),)).is_some() { since = Some(Instant::now()); }
                     (on, due) = (want && since.is_some(), None);
                 }
                 // GNOME first tells what is already there; the Mac keeps its own until something new is copied.
-                Ok(Event::Owner(t, mine)) => { due = (on && !mine && !t.is_empty() && since.is_some_and(|s| s.elapsed() > Duration::from_millis(200))).then(|| Instant::now() + SETTLE); types = t; }
-                Ok(Event::Asked(mime, serial)) => b.give(&mime, serial),
-                Ok(Event::Mac(d)) => if on { due = None; b.offer(&d) },
+                Ok(Event::Owner(t, mine)) => {
+                    if let Some(c) = b.coming.as_mut().filter(|_| !t.is_empty()) { c.old |= !mine && typing().is_none(); }
+                    due = (on && !mine && !t.is_empty() && since.is_some_and(|s| s.elapsed() > Duration::from_millis(200))).then(|| Instant::now() + SETTLE); types = t;
+                }
+                Ok(Event::Asked(mime, serial)) => b.hand(&b.held, &mime, serial),
+                Ok(Event::Mac(d)) => if on && b.offer(&d) { due = None },
+                Ok(Event::Coming(d)) => if on { due = None; b.expect(&d) },
                 Err(RecvTimeoutError::Timeout) => match typing() {
                     Some(left) => due = Some(Instant::now() + left),
-                    None => { due = None; b.take(&types); }
+                    // Typed by pasting while a copy of the Mac is on its way: not a copy of somebody.
+                    None => { due = None; if b.coming.as_ref().is_none_or(|c| c.old) { b.take(&types); } }
                 },
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -88,32 +110,59 @@ fn pieces(d: &[u8]) -> Option<Vec<Piece>> {
     (!out.is_empty()).then_some(out)
 }
 
-impl Board {
-    fn call<B: serde::Serialize + DynamicType>(&self, method: &str, body: &B) -> Option<zbus::Message> {
-        self.bus.call_method(Some(RD), self.session.as_str(), Some(SESSION), method, body).map_err(|e| log!("{method}: {e}")).ok()
-    }
+fn call<B: serde::Serialize + DynamicType>(bus: &Connection, session: &str, method: &str, body: &B) -> Option<zbus::Message> {
+    bus.call_method(Some(RD), session, Some(SESSION), method, body).map_err(|e| log!("{method}: {e}")).ok()
+}
 
-    /// The Mac copied something. Nothing: it is something it keeps for itself, so whatever comes next from here is new to it.
-    fn offer(&mut self, d: &[u8]) {
-        let Some(p) = pieces(d) else { self.last = 0; return };
+impl Board {
+    fn call<B: serde::Serialize + DynamicType>(&self, method: &str, body: &B) -> Option<zbus::Message> { call(&self.bus, &self.session, method, body) }
+    /// From now on GNOME asks us when somebody pastes.
+    fn hold(&self, what: impl Iterator<Item = u8>) {
         let mut types: Vec<&str> = vec![];
-        for (what, _) in &p { match what { 1 => types.extend(TEXT), 2 => types.push("text/html"), 3 => types.push("image/png"), _ => {} } }
-        self.last = digest(&p[0]);
-        self.held = p;
+        for w in what { match w { 1 => types.extend(TEXT), 2 => types.push("text/html"), 3 => types.push("image/png"), _ => {} } }
         self.call("SetSelection", &(HashMap::from([("mime-types", Value::from(types))]),));
     }
 
-    fn give(&self, mime: &str, serial: u32) {
+    /// The Mac copied something large. Until it has come, whoever pastes gets what is there, as before.
+    fn expect(&mut self, d: &[u8]) {
+        let mut f = Fields(d);
+        let Some(no) = f.u32() else { return };
+        if f.0.is_empty() { self.coming.take_if(|c| c.no == no); return; }
+        if no <= self.newest { return; }   // a packet was lost: the copy itself was faster
+        (self.newest, self.last, self.coming) = (no, 0, Some(Coming { no, old: false }));
+    }
+    /// Without opening it first, GNOME does not listen, and whoever pastes stands still for 15 s.
+    fn refuse(&self, serial: u32) { drop(self.write(serial)); self.call("SelectionWriteDone", &(serial, false)); }
+    fn write(&self, serial: u32) -> Option<zvariant::OwnedFd> { self.call("SelectionWrite", &(serial,))?.body().deserialize().ok() }
+
+    /// The Mac copied something. Nothing: it is something it keeps for itself, so whatever comes next from here is new to it.
+    /// False: it came too late.
+    fn offer(&mut self, d: &[u8]) -> bool {
+        let Some(mut p) = pieces(d) else { self.last = 0; return true };
+        let no = p.pop_if(|p| p.0 == 8).and_then(|p| p.1[..].try_into().ok()).map(u32::from_le_bytes);
+        if p.is_empty() { return false; }
+        if let Some(no) = no {
+            let c = self.coming.take_if(|c| c.no <= no).filter(|c| c.no == no);
+            if c.map_or(no <= self.newest, |c| c.old) { log!("clipboard: a copy of the Mac came too late"); return false; }
+            self.newest = no;
+        }
+        self.last = digest(&p[0]);
+        self.held = p;
+        self.hold(self.held.iter().map(|p| p.0));
+        true
+    }
+
+    fn hand(&self, held: &[Piece], mime: &str, serial: u32) {
         let what = match mime { "text/html" => 2, "image/png" => 3, _ => 1 };
-        let Some(data) = self.held.iter().find(|p| p.0 == what).map(|p| p.1.clone()) else { self.call("SelectionWriteDone", &(serial, false)); return };
-        let Some(fd) = self.call("SelectionWrite", &(serial,)).and_then(|m| m.body().deserialize::<zvariant::OwnedFd>().ok()) else { return };
-        let b = Board { bus: self.bus.clone(), session: self.session.clone(), held: vec![], last: 0 };
+        let Some(data) = held.iter().find(|p| p.0 == what).map(|p| p.1.clone()) else { return self.refuse(serial) };
+        let Some(fd) = self.write(serial) else { return };
+        let (bus, session) = (self.bus.clone(), self.session.clone());
         // The app takes its time, or never reads: not on this thread.
         let _ = thread::Builder::new().name("paste".into()).spawn(move || {
             let mut f = File::from(OwnedFd::from(fd));
             let ok = f.write_all(&data).is_ok();
             drop(f);
-            b.call("SelectionWriteDone", &(serial, ok));
+            call(&bus, &session, "SelectionWriteDone", &(serial, ok));
         });
     }
 
@@ -134,6 +183,12 @@ impl Board {
         if d == self.last { return; }
         self.last = d;
         if out[0].0 == 1 && has("text/html") && let Some(h) = self.read("text/html").map(utf8).filter(|h| !h.is_empty() && h.len() < 4 << 20) { out.push((2, Arc::new(h))); }
+        self.said += 1;
+        let (no, what) = (self.said.to_le_bytes(), out.iter().map(|p| p.0).collect::<Vec<_>>());
+        if NUMBERS.load(Relaxed) {
+            out.push((8, Arc::new(no.to_vec())));
+            if out.iter().map(|p| p.1.len() + 5).sum::<usize>() > LARGE { send(b'i', 0, &[&no, &what]); }
+        }
         let heads: Vec<[u8; 5]> = out.iter().map(|(w, b)| { let n = (b.len() as u32).to_le_bytes(); [*w, n[0], n[1], n[2], n[3]] }).collect();
         send(b'T', 0, &out.iter().zip(&heads).flat_map(|((_, b), h)| [&h[..], &b[..]]).collect::<Vec<_>>());
     }

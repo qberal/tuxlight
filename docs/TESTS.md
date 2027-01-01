@@ -10,6 +10,10 @@ They run on the PC in a throwaway GNOME (`tests/run-headless.sh`) with its own b
     tests/pc.sh 'tests/run-headless.sh python3 tests/test_speed.py'     # delays, step by step; also test_edge, test_path
     tests/pc.sh 'tests/crashes.sh 5 6'                  # three Macs leaving brutally at once: GNOME has to stand
 
+The Mac's end of the clipboard, alone and on a pasteboard of its own:
+
+    swiftc tests/copies.swift mac/Clipboard.swift -o out/copies && out/copies
+
 With the Mac app, against a session that lasts:
 
     tests/pc.sh 'tests/lasting.sh'

@@ -276,7 +276,8 @@ impl Host {
                     // A window may take seconds on a busy PC: the mouse and the keyboard of the others do not wait for it.
                     if win == DESKTOP { self.open(sid, win, screen) } else { thread::spawn(move || self.open(sid, win, screen)); }
                 }
-                b't' => { let _ = self.clipboard.send(Event::On(f.u8()? != 0)); }
+                b't' => { let _ = self.clipboard.send(Event::On(f.u8()? != 0, f.u8() == Some(1))); }
+                b'i' => { let _ = self.clipboard.send(Event::Coming(p.to_vec())); }
                 b'T' => { let _ = self.clipboard.send(Event::Mac(p.to_vec())); }
                 b'X' => { proto::hide(sid); let win = self.asked().remove(&sid).map_or(0, |a| a.0); if win == DESKTOP { self.close(sid) } else { thread::spawn(move || self.close(sid)); } }
                 b'M' => {
