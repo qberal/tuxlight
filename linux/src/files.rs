@@ -81,6 +81,7 @@ pub fn lent(p: &Path) -> Option<String> {
 const LARGE: u64 = 16 << 20;
 const MARK: &str = "tuxlight:";
 const PASSING: &str = ".cache/tuxlight/vers-le-mac";
+pub fn lends(link: &[u8]) -> bool { link.starts_with(MARK.as_bytes()) }
 /// Where the file is that `lent` left there.
 pub fn elsewhere(p: &Path) -> Option<PathBuf> {
     if !p.parent()?.parent()?.ends_with(PASSING) { return None; }

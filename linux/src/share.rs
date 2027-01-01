@@ -321,7 +321,7 @@ impl Share {
             10 => { // SYMLINK
                 let (folder, name, _, to) = (i.handle()?, i.name()?, set(i)?, i.bytes()?);
                 *tail = Tail::Changed(folder);
-                if is_litter(&name) { return Err(ACCES); }
+                if is_litter(&name) || files::lends(to) { return Err(ACCES); } // the Mac does not choose what is lent
                 self.create(o, folder, &name, who, |p| symlink(OsStr::from_bytes(to), p).map_err(code), 1, None)
             }
             11 => { *tail = Tail::Changed(i.handle()?); Err(NOTSUPP) } // MKNOD
@@ -643,6 +643,8 @@ mod lent {
         assert_eq!(share.set(id, &Set { mode: Some(0o600), ..Default::default() }), Err(ACCES));
         assert_eq!(share.rename(folder, name.into(), ROOT, name.into()), Err(XDEV));
         assert_eq!(call(15, &|o| { o.bytes(&ROOT.to_be_bytes()); o.bytes(b"dur"); }).0, XDEV); // LINK
+        let (e, _) = { let mut o = Out::default(); o.bytes(&folder.to_be_bytes()); o.bytes(b"autre"); (0..6).for_each(|_| o.u32(0)); o.bytes(b"tuxlight:/etc/passwd"); let r = share.nfs(10, &mut In(&o.0), (501, 20)).unwrap(); (number(&r), r) };
+        assert!(e == ACCES && fs::symlink_metadata(home.join(up).join("autre")).is_err()); // SYMLINK: only the PC lends
         assert!(fs::read(&film).unwrap() == data && fs::metadata(&film).unwrap().mode() & 0o777 != 0o444);
         fs::remove_dir_all(all).unwrap();
     }
