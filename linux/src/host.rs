@@ -57,13 +57,17 @@ struct Host {
     changed: Condvar,
     streams: Mutex<HashMap<u32, (Arc<Stream>, JoinHandle<()>)>>,
     asked: Mutex<HashMap<u32, (u64, bool)>>, // what the Mac wants to see: window, at half its size. Its stream may still be on its way
-    cursors: Mutex<HashMap<u32, Arc<Stream>>>, // of the windows, by the same number
+    cursors: Mutex<HashMap<u32, Cursor>>, // of the windows, by the same number
+    left: AtomicBool, // the Mac's mouse is not over our windows
     pipewire: Mutex<pw::channel::Sender<Cmd>>,
     clipboard: mpsc::Sender<Event>,
     drag: Mutex<Option<Drag>>,
     place: Mutex<(Weak<Stream>, f64, f64)>, // of the Mac's mouse. Weak: a stream still held here would never let its monitor go
     pressed: AtomicBool,
 }
+
+/// The stream that tells the cursor of a window: see `over`.
+enum Cursor { Off, Busy, On(Arc<Stream>) }
 
 /// What the Mac holds over a window.
 struct Drag { hand: drag::Handle, held: bool, started: bool, dropped: Option<Instant>, uris: String }
@@ -136,7 +140,7 @@ pub fn run() -> Result<(), Error> {
     thread::Builder::new().name("pipewire".into()).spawn(move || capture::run(rx, up))?;
     if !ready.recv()? { return Err("no PipeWire".into()); }
     let clipboard = clipboard::start(bus.clone(), input.to_string());
-    let host: &'static Host = Box::leak(Box::new(Host { clipboard, bus: bus.clone(), input, cast, tables: Default::default(), changed: Condvar::new(), streams: Default::default(), asked: Default::default(), cursors: Default::default(), pipewire: Mutex::new(tx), drag: Default::default(), place: Default::default(), pressed: Default::default() }));
+    let host: &'static Host = Box::leak(Box::new(Host { clipboard, bus: bus.clone(), input, cast, tables: Default::default(), changed: Condvar::new(), streams: Default::default(), asked: Default::default(), cursors: Default::default(), left: Default::default(), pipewire: Mutex::new(tx), drag: Default::default(), place: Default::default(), pressed: Default::default() }));
 
     { let bus = bus.clone(); thread::spawn(move || stay_in_memory(&bus)); }
 
@@ -287,6 +291,7 @@ impl Host {
                     let at = ((x + m.l as f64) / k, (y + m.t as f64) / k);
                     // Until it has started, a drag needs the pointer to stay on the window it starts from.
                     *self.place.lock().unwrap() = (Arc::downgrade(&s), at.0, at.1);
+                    self.over(sid, s.win);
                     if self.drag().as_ref().is_none_or(|d| d.started) { self.point(0.); }
                 }
                 b'B' => { let (b, down) = (f.u32()? as i32, f.u8()? != 0); self.pressed.store(down, Relaxed); self.input("NotifyPointerButton", &(b, down)) }
@@ -299,7 +304,10 @@ impl Host {
                 b'F' => shell("Activate", win),
                 b'Q' => shell("Close", win),
                 b'R' => { let (w, h) = (f.u16()? as i32, f.u16()? as i32); if TRACE.load(Relaxed) { log!("{} asked {w}x{h}", now_us() / 1000 % 100000); } if let Some(s) = &stream { s.expect_size(w, h); } if win != 0 { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Resize", &(win, w, h)) } }
-                b'l' => if self.drag().is_none() { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Leave", &()) },   // a drag needs the pointer
+                b'l' => {
+                    self.left.store(true, Relaxed);
+                    if self.drag().is_none() { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Leave", &()) }   // a drag needs the pointer
+                }
                 b'w' => shell("Redraw", win),
                 b'u' => { let on = f.u8()? != 0; if win != 0 { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Fullscreen", &(win, on)) } }
                 b'd' => match f.u8()? {
@@ -502,7 +510,7 @@ impl Host {
         self.order(Cmd::Open(s, node));
         if let Some(t) = turn { desktop::added(&self.bus, t); }
         log!("stream {sid}: window {win} node {node} ready in {} ms", (now_us() - t0) / 1000);
-        if win != DESKTOP && win != 0 && !is_area(win) && !self.tables().windows.iter().any(|w| w.id == win && w.popup) { self.watch_cursor(sid, win); }
+        if win != DESKTOP && win != 0 && !is_area(win) && !self.tables().windows.iter().any(|w| w.id == win && w.popup) { self.cursors().insert(sid, Cursor::Off); }
         Some(())
     }
     /// The PipeWire node of a new stream.
@@ -514,30 +522,52 @@ impl Host {
         if node.is_none() { log!("no PipeWire node for {path}"); fire(&self.bus, SC.0, path, SC_STREAM, "Stop", &()); }
         node
     }
-    fn watch_cursor(&self, sid: u32, win: u64) -> Option<()> {
+    fn cursors(&self) -> MutexGuard<'_, HashMap<u32, Cursor>> { self.cursors.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// The Mac's mouse moved over that window: its cursor is wanted, until the mouse has been elsewhere for a while. Not for all
+    /// windows: at each redraw of anything Mutter asks every stream that tells the cursor, and about every other time it answers
+    /// with a copy of its whole window that nobody reads. With 30 windows shown, one that moved had hundreds of copies made a second.
+    fn over(&'static self, sid: u32, win: u64) {
+        self.left.store(false, Relaxed);
+        match self.cursors().get_mut(&sid) { Some(c @ Cursor::Off) => *c = Cursor::Busy, _ => return }
+        thread::spawn(move || {
+            let put = |c| self.cursors().get_mut(&sid).map(|old| std::mem::replace(old, c));
+            let Some(s) = self.watch_cursor(sid, win) else { thread::sleep(Duration::from_secs(1)); put(Cursor::Off); return };   // not at every move
+            if put(Cursor::On(s.clone())).is_none() { return self.end(&s); }   // the window was closed meanwhile
+            let at = || { let p = self.place.lock().unwrap(); p.0.upgrade().filter(|s| s.sid == sid).map(|_| (p.1, p.2)) };
+            loop {
+                let before = at();
+                thread::sleep(Duration::from_secs(10));
+                // The mouse may rest on the window in use, whose cursor changes by itself.
+                let rests = !self.left.load(Relaxed) && self.tables().windows.iter().any(|w| w.id == win && w.focus);
+                let now = at();
+                if now.is_none() || now == before && !rests { break; }
+            }
+            if put(Cursor::Busy).is_some() { self.end(&s); put(Cursor::Off); }
+        });
+    }
+    fn watch_cursor(&self, sid: u32, win: u64) -> Option<Arc<Stream>> {
         let o = HashMap::from([("cursor-mode", Value::from(2u32)), ("window-id", Value::from(win))]);
         let path: OwnedObjectPath = call(&self.bus, SC.0, &self.cast, SC_SESSION, "RecordWindow", &(o,))?.body().deserialize().ok()?;
         let node = self.start(&path)?;
         let s = Stream::cursor(sid, win, path.to_string(), self.pipewire.lock().unwrap().clone());
-        self.cursors.lock().unwrap().insert(sid, s.clone());
-        self.order(Cmd::Open(s, node));
-        Some(())
+        self.order(Cmd::Open(s.clone(), node));
+        Some(s)
     }
 
     fn close(&self, sid: u32) {
         let Some((s, w)) = self.streams().remove(&sid) else { return };
         s.stop();
         let _ = w.join();
-        let end = |s: &Stream| {
-            let (done, end) = mpsc::channel();
-            self.order(Cmd::Close(s.sid, done));
-            let _ = end.recv_timeout(Duration::from_secs(2));
-            fire(&self.bus, SC.0, &s.path, SC_STREAM, "Stop", &());
-            self.tables().nodes.remove(&s.path);
-        };
-        let cursor = self.cursors.lock().unwrap().remove(&sid);
-        if let Some(c) = cursor { end(&c); }
-        if s.size.is_some() { desktop::remove(&self.bus, || end(&s)) } else { end(&s) }
+        let cursor = self.cursors().remove(&sid);
+        if let Some(Cursor::On(c)) = cursor { self.end(&c); }
+        if s.size.is_some() { desktop::remove(&self.bus, || self.end(&s)) } else { self.end(&s) }
+    }
+    fn end(&self, s: &Stream) {
+        let (done, end) = mpsc::channel();
+        self.order(Cmd::Close(s.sid, done));
+        let _ = end.recv_timeout(Duration::from_secs(2));
+        fire(&self.bus, SC.0, &s.path, SC_STREAM, "Stop", &());
+        self.tables().nodes.remove(&s.path);
     }
 
     /// In a filmed window of a Wayland app Mutter multiplies the place of the pointer by the scale of the screen

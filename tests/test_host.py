@@ -70,6 +70,8 @@ w = h.wait(lambda: next((w for w in h.windows if "TextEditor" in w["appId"]), No
 time.sleep(.6); t = now(); h.send("O", 1, struct.pack("<Q", w["id"])); f = h.wait(lambda: h.frames.get(1))
 check("premiere image", bool(f), f and f"{(f[0]['rx']-t)/1000:.0f} ms, key={f[0]['key']}, {f[0]['w']}x{f[0]['h']}")
 check("ombre retiree", f and (f[0]["w"], f[0]["h"]) == (w["w"], w["h"]), (w["w"], w["h"]))
+time.sleep(.6); files = lambda: len(os.listdir(f"/proc/{h.p.pid}/fd")); n = files(); h.send("M", 1, struct.pack("<ff", 300, 300))
+check("le curseur n'est suivi que sous la souris", bool(h.wait(lambda: files() > n)), (n, files()))
 def outline(sid, w):
     m, px = h.masks.get(sid), []
     if m:
