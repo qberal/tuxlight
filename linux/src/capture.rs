@@ -47,6 +47,7 @@ struct Format { id: u32, w: u32, h: u32, modifier: u64 }
 #[derive(Default)]
 struct State {
     run: bool,
+    films: bool, // PipeWire says so, GNOME starts with a picture
     want_key: bool,
     again: bool,
     fresh_mask: bool,
@@ -132,6 +133,12 @@ impl Stream {
     }
     pub fn expect_size(&self, w: i32, h: i32) { self.lock().expected = Some((w, h)); self.wake.notify_all(); }
     pub fn stop(&self) { self.lock().run = false; self.wake.notify_all(); }
+    /// Is there a picture (or is it over) so long after GNOME has started to film?
+    pub fn seen(&self, t: std::time::Duration) -> bool {
+        let none = |s: &mut State| s.run && s.pending.is_none() && s.held.is_none();
+        let s = self.wake.wait_while(self.lock(), |s| none(s) && !s.films).unwrap_or_else(|e| e.into_inner());
+        !self.wake.wait_timeout_while(s, t, none).unwrap_or_else(|e| e.into_inner()).1.timed_out()
+    }
     fn give_back(&self, b: Buf) { let _ = self.to_loop.lock().unwrap().send(Cmd::Queue(self.sid, b)); }
 
     pub fn worker(self: Arc<Self>) {
@@ -433,6 +440,7 @@ fn start(core: &pw::core::CoreRc, s: Arc<Stream>, node: u32) -> Result<Open, pw:
     let valid = Arc::new(Mutex::new(HashSet::new()));
     let listener = p.add_local_listener::<()>()
         .state_changed({ let s = s.clone(); move |_, _, old, new| {
+            if new == StreamState::Streaming { s.lock().films = true; s.wake.notify_all(); }
             if matches!(new, StreamState::Error(_)) || new == StreamState::Unconnected && old != StreamState::Unconnected { log!("stream {} ended {new:?}", s.sid); if s.used == Use::Picture { send(b'E', s.sid, &[]); } }
         }})
         .param_changed({ let s = s.clone(); move |p, _, id, param| if let Some(param) = param.filter(|_| id == ParamType::Format.as_raw()) { on_format(p, &s, param) } })
