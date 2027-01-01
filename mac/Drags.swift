@@ -417,9 +417,11 @@ extension RemoteView: NSDraggingSource {
         log("dragged out: \(c.map { "\($0.paths.count) files\($0.urls == nil ? " to come" : "")" } ?? "\(d.urls?.count ?? 0) links, \(d.text?.count ?? 0) characters")")
         takingFiles = c != nil
         if quiet { app.tookOut = items.compactMap { $0.item as? NSPasteboardWriting }; return true }   // tests: the real mouse is not in it
+        RemoteView.dragging = self   // until it ends, even if the PC closes this window meanwhile
         let s = beginDraggingSession(with: items, event: e, source: self); s.animatesToStartingPositionsOnCancelOrFail = true; s.draggingFormation = .pile
         return true
     }
+    private static var dragging: RemoteView?
     private static func label(_ t: String) -> NSImage {
         let s = NSAttributedString(string: String(t.replacingOccurrences(of: "\n", with: " ").prefix(60)), attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.labelColor]), z = s.size()
         return NSImage(size: NSSize(width: z.width + 20, height: z.height + 10), flipped: false) { r in
@@ -428,7 +430,7 @@ extension RemoteView: NSDraggingSource {
     }
     /// Offered a link, the Finder makes an alias of the file instead of a copy.
     func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor c: NSDraggingContext) -> NSDragOperation { takingFiles ? .copy : [.copy, .link, .generic] }
-    func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation o: NSDragOperation) { log("dragged out: \(o.isEmpty ? "nobody took it" : "taken (\(o.rawValue))")") }
+    func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation o: NSDragOperation) { RemoteView.dragging = nil; log("dragged out: \(o.isEmpty ? "nobody took it" : "taken (\(o.rawValue))")") }
 }
 
 // MARK: - Tests
