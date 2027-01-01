@@ -320,8 +320,10 @@ final class Fetch {
             do {
                 try fm.createDirectory(at: to, withIntermediateDirectories: true); try ssh.run(); try tar.run()
                 try ask.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(paths)); try ask.fileHandleForWriting.close()
-                let said = String(decoding: told.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                ssh.waitUntilExit(); tar.waitUntilExit()
+                var heard = Data(); let all = DispatchGroup()   // read beside the waiting: waitUntilExit after the end costs 70 ms
+                DispatchQueue.global(qos: .userInitiated).async(group: all) { heard = told.fileHandleForReading.readDataToEndOfFile() }
+                ssh.waitUntilExit(); tar.waitUntilExit(); all.wait()
+                let said = String(decoding: heard, as: UTF8.self)
                 if ssh.terminationStatus == 0, tar.terminationStatus == 0 || Fetch.onlyMetadata(said) {
                     Fetch.join(to.path)
                     // FileManager never lists a ._name, not even one that was dragged by itself.
@@ -329,7 +331,7 @@ final class Fetch {
                 }
                 if !said.isEmpty { trace("files: \(said.prefix(300))") }
             } catch { log("files: \(error.localizedDescription)"); if ssh.isRunning { ssh.terminate() } }
-            let ok = found.count == paths.count
+            let ok = !stopped && found.count == paths.count   // the cross still counts while the ._ are joined
             DispatchQueue.main.async { [self] in
                 over = true; if ok { urls = found } else { try? fm.removeItem(at: to) }
                 if ok || !stopped { log("files: \(ok ? "\(paths.count) from the PC" : "copy from the PC failed") in \(Int(-began.timeIntervalSinceNow * 1000)) ms") }
@@ -351,12 +353,16 @@ final class Fetch {
             var a = stat(), b = stat(), c = stat()
             guard name.hasPrefix("._"), name != "._", lstat(side, &a) == 0, a.st_mode & S_IFMT == S_IFREG, lstat(file, &b) == 0, b.st_mode & S_IFMT == S_IFREG || b.st_mode & S_IFMT == S_IFDIR, lstat(up, &c) == 0,
                   copyfile(side, file, nil, copyfile_flags_t(COPYFILE_UNPACK | COPYFILE_XATTR | COPYFILE_ACL | COPYFILE_NOFOLLOW)) == 0 else { continue }
-            unlink(side)
+            if unlink(side) != 0 { chmod(up, c.st_mode | S_IRWXU); unlink(side); chmod(up, c.st_mode) }   // a read-only folder
             for (p, s) in [(file, b), (up, c)] { utimensat(AT_FDCWD, p, [s.st_atimespec, s.st_mtimespec], 0) }
         }
     }
-    /// A damaged ._name after its file: tar says so, but everything is there.
-    private static func onlyMetadata(_ said: String) -> Bool { !said.isEmpty && said.split(separator: "\n").allSatisfy { $0.contains(": Failed to restore metadata") || $0.hasPrefix("tar: Error exit delayed") } }
+    /// A damaged ._name after its file: tar says so, but everything is there. Nothing else may pass for it: not another complaint about a file
+    /// with such a name, nor a tar that was killed (it does not say its last line).
+    private static func onlyMetadata(_ said: String) -> Bool {
+        let l = said.split(separator: "\n")
+        return l.last == "tar: Error exit delayed from previous errors." && l.dropLast().allSatisfy { $0.wholeMatch(of: #/.*\/\._[^\/]*: Failed to restore metadata(: [^:\/]*)?/#) != nil }
+    }
     /// Main thread.
     func then(_ f: @escaping ([URL]?) -> Void) { if over { f(urls) } else { after.append(f); start() } }
     func cancel() { stopped = true; if over { try? FileManager.default.removeItem(at: to) } else if ssh?.isRunning == true { ssh?.terminate() } }

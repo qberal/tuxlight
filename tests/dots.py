@@ -19,7 +19,9 @@ cases = {
     "dossier, apres": ([("d", DIR), ("d/b", B), ("._d", d)], {"d": (DIR, "d"), "d/b": (B, "")}), "dossier, avant": ([("._d", d), ("d", DIR), ("d/b", B)], {"d": (DIR, "d"), "d/b": (B, "")}), "un dossier ._d": ([("d", DIR), ("._d", DIR), ("._d/b", B), ("._d/._b", b)], {"d": (DIR, ""), "._d": (DIR, ""), "._d/b": (B, "b")}),
     "sous-dossiers": ([("d", DIR), ("d/d", DIR), ("d/d/._b", b), ("d/._a", a), ("d/d/b", B), ("d/a", A), ("._a", N)], {"d": (DIR, ""), "d/d": (DIR, ""), "d/d/b": (B, "b"), "d/a": (A, "a"), "._a": "same"}),
     "accents": ([("._été", e), ("été", E), ("d", DIR), ("d/été", E), ("d/._été", e)], {"été": (E, "été"), "d": (DIR, ""), "d/été": (E, "été")}), "accents, l'autre facon": ([("._" + unicodedata.normalize("NFD", "été"), e), ("été", E)], {"été": (E, "été")}),
-    "DS_Store": ([(".DS_Store", N), ("a", A), ("._.DS_Store", N)], {".DS_Store": "same", "a": (A, ""), "._.DS_Store": "same"}), "un lien": ([("._l", a), ("l", "->a"), ("a", A)], {"._l": "same", "l": ("->a", ""), "a": (A, "")}), "un lien, apres": ([("l", "->a"), ("._l", a), ("a", A)], {"._l": "same", "l": ("->a", "a"), "a": (A, "")}), "nomme ._": ([("._", a), ("b", B)], {"._": "same", "b": (B, "")}),
+    "DS_Store": ([(".DS_Store", N), ("a", A), ("._.DS_Store", N)], {".DS_Store": "same", "a": (A, ""), "._.DS_Store": "same"}), "un lien": ([("._l", a), ("l", "->a"), ("a", A)], {"._l": "same", "l": ("->a", ""), "a": (A, "")}), "un lien, apres": ([("l", "->a"), ("._l", a), ("a", A)], {"._l": "same", "l": ("->a", "a"), "a": (A, "")}), "dossier en lecture seule": ([("d", DIR, 0o555), ("d/._a", a), ("d/a", A), ("d/b", B), ("d/._b", b)], {"d": (DIR, ""), "d/a": (A, "a"), "d/b": (B, "b")}),
+    # the Mac cannot hold that name: one file is missing, whatever it is called
+    "nom impossible": ([("a", A), ("\udcff: Failed to restore metadata", B)], None), "nomme ._": ([("._", a), ("b", B)], {"._": "same", "b": (B, "")}),
 }
 orders = {f"ordre {n}": ([x for x in o], {"a": (A, "a"), "b": (B, "b"), "c": (C, "c")}) for n, o in enumerate(itertools.permutations([("a", A), ("b", B), ("c", C), ("._a", a), ("._b", b), ("._c", c)]))}
 plain = {"sans ._": ([(f"f{i}", N) for i in range(50)] + [("d", DIR), ("d/a", A)], {f"f{i}": (N, "") for i in range(50)} | {"d": (DIR, ""), "d/a": (A, "")})}
@@ -43,6 +45,7 @@ at = dict(l.rstrip("\n").split("\t") for l in open(D + "/said")); bad = 0
 def fault(n):
     """None: as it must be"""
     l, want = every[n]; x = at.get(n + "/x"); nfc = lambda s: unicodedata.normalize("NFC", s)
+    if want is None: return "acceptee, il manque un fichier" if x else None
     if not x: return "la copie a echoue"
     got = {nfc(os.path.relpath(os.path.join(d, f), x)) for d, ds, fs in os.walk(x) for f in ds + fs}; sent = {nfc(n): d for n, d, *_ in l}
     if got != set(want): return f"{sorted(got)} au lieu de {sorted(want)}"
