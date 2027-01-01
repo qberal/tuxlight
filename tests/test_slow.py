@@ -40,4 +40,21 @@ go("GNOME fige au milieu", gnome, .1, 1.5, .3)
 go("GNOME fige 0,12 s, la souris court", gnome, 0, .12, .2, x=.95, run=-6)
 go("GNOME fige 0,3 s, la souris court", gnome, 0, .3, .4, x=.95, run=-6)
 go("normal apres", None, 0, 0, .3)
+# Through an SSH that stands still, windows full of movement are closed while their pictures wait. Like the Mac, no answer for a window it has let go.
+noise = subprocess.Popen([sys.executable, "-c", """import gi, os; gi.require_version("Gtk", "4.0"); from gi.repository import Gdk, GLib, Gtk
+def up(a):
+    for i in range(5):
+        p = Gtk.Picture(); Gtk.ApplicationWindow(application=a, title=f"Neige {i}", default_width=400, default_height=300, child=p).present()
+        GLib.timeout_add(33, lambda p=p: (p.set_paintable(Gdk.MemoryTexture.new(400, 300, Gdk.MemoryFormat.B8G8R8X8, GLib.Bytes.new(os.urandom(480000)), 1600)), True)[1])
+a = Gtk.Application(); a.connect("activate", up); a.run()"""], stderr=subprocess.DEVNULL)
+class Mac(Host):
+    gone, takes = set(), threading.Event()
+    def send(s, t, sid=0, d=b""):
+        if t == "X": s.gone.add(sid)
+        if t != "a" or s.takes.wait() and sid not in s.gone: super().send(t, sid, d)
+h.close(); h = Mac(TL_NET="0"); h.takes.set(); ids = h.wait(lambda: len(w := [w["id"] for w in h.windows if w["title"].startswith("Neige")]) == 5 and w, 10); h.send("O", 1, struct.pack("<Q", ids[0]))
+for n in range(2, 26, 4):
+    for i in range(4): h.send("O", n + i, struct.pack("<Q", ids[1 + i]))
+    h.wait(lambda: all(h.frames.get(n + i) for i in range(4))); time.sleep(.1); h.takes.clear(); time.sleep(.2); [h.send("X", n + i) for i in range(4)]; time.sleep(.05); h.takes.set()
+time.sleep(.5); a = len(h.frames[1]); time.sleep(1); check("SSH lent, fenetres fermees : les images continuent", len(h.frames[1]) - a > 5, f"{len(h.frames[1]) - a} images en 1 s"); h.close(); noise.terminate()
 app.terminate(); os.remove(mine); os.remove(LOG); print("echecs", fails); sys.exit(1 if fails else 0)
