@@ -34,7 +34,7 @@ mod role {
     pub const ALERT: u32 = 2; pub const CHECK_BOX: u32 = 7; pub const CHECK_MENU_ITEM: u32 = 8; pub const COMBO: u32 = 11; pub const DIALOG: u32 = 16; pub const FRAME: u32 = 23;
     pub const LABEL: u32 = 29; pub const MENU: u32 = 33; pub const MENU_BAR: u32 = 34; pub const MENU_ITEM: u32 = 35; pub const PASSWORD: u32 = 40; pub const POPUP_MENU: u32 = 41;
     pub const PUSH: u32 = 43; pub const RADIO: u32 = 44; pub const RADIO_MENU_ITEM: u32 = 45; pub const SEPARATOR: u32 = 50; pub const TEXT: u32 = 61; pub const TOGGLE: u32 = 62;
-    pub const TOOLTIP: u32 = 64; pub const APPLICATION: u32 = 75; pub const ENTRY: u32 = 79; pub const HEADING: u32 = 83; pub const STATIC: u32 = 116; pub const PUSH_MENU: u32 = 129;
+    pub const TOOLTIP: u32 = 64; pub const WINDOW: u32 = 69; pub const APPLICATION: u32 = 75; pub const ENTRY: u32 = 79; pub const HEADING: u32 = 83; pub const STATIC: u32 = 116; pub const PUSH_MENU: u32 = 129;
     pub const ITEMS: [u32; 4] = [MENU_ITEM, CHECK_MENU_ITEM, RADIO_MENU_ITEM, MENU];
     pub const BUTTONS: [u32; 3] = [PUSH, TOGGLE, PUSH_MENU];
     /// Lists, tables, web pages...: more than a simple question.
@@ -230,14 +230,26 @@ impl Reader {
         out
     }
 
-    /// The menu this object belongs to.
+    async fn shows(&self, r: &Ref) -> bool { self.ask::<Vec<u32>>(r, ACC, "GetState").await.is_some_and(|s| s.first().is_some_and(|s| s >> Is::Showing as u32 & 1 == 1)) }
+    async fn first(&self, r: &Ref) -> Option<Ref> { self.ask::<Vec<Ref>>(r, ACC, "GetChildren").await?.into_iter().next() }
+
+    /// The menu this object belongs to, or that this window is made of.
     async fn climb(&self, from: Ref) -> Option<Ref> {
+        if !self.shows(&from).await { return None; }   // its menu has closed meanwhile: GTK 3 keeps those, and they can still be chosen from
         let mut at = from;
-        for _ in 0..25 {
+        for up in 0..25 {
             if at.1.as_str() == NULL { return None; }
             let (role, parent) = tokio::join!(self.role(&at), self.parent(&at));
-            if [role::MENU, role::POPUP_MENU].contains(&role) { return Some(at); }
+            if [role::MENU, role::POPUP_MENU].contains(&role) {
+                // An entry with a submenu is called a menu too. When it has only appeared with the menu it is in, its own is still closed.
+                if up == 0 && let Some(p) = &parent && self.role(p).await == role::MENU {
+                    let open = match self.first(&at).await { Some(k) => self.shows(&k).await, None => false };
+                    if !open { return parent; }
+                }
+                return Some(at);
+            }
             if [role::FRAME, role::APPLICATION].contains(&role) { return None; }
+            if role == role::WINDOW && let Some(k) = self.first(&at).await && role::MENU == self.role(&k).await { return Some(k); }
             at = parent?;
         }
         None
@@ -286,18 +298,14 @@ impl Reader {
                     if what == "showing" && let Some(k) = self.st.borrow_mut().alerts.remove(&at) { say(json!({"gone": k})); }
                     return;
                 }
-                { let mut s = self.st.borrow_mut(); s.recent.push_back((Instant::now(), at.clone())); if s.recent.len() > 60 { s.recent.pop_front(); } }
-                let me = self.clone();
-                spawn_local(async move {
-                    me.pid(&at.0).await;
-                    me.heard.notify_waiters();
-                    if what == "showing" { me.inner_question(at).await; }
-                });
+                self.heard_of(at, what == "showing");
             }
-            // GTK 4 announces added widgets without being asked (other toolkits stay silent, we never registered for this).
+            // GTK 4 announces added widgets without being asked (GTK 3 only its windows, other toolkits nothing: we never registered for this).
             "ChildrenChanged" => {
                 let Ok((what, _, _, child)) = m.body().deserialize_unchecked::<(String, i32, i32, OwnedValue)>() else { return };
                 let Some(child) = reference(&child) else { return };
+                // A new window of its program is all GTK 3 says of a menu made on the spot: that of any text field.
+                if what == "add" && at.1.as_str() == ROOT { self.heard_of(child.clone(), false); }
                 let mut s = self.st.borrow_mut();
                 if what != "add" {
                     if let Some(k) = s.alerts.remove(&child) { say(json!({"gone": k})); }
@@ -309,6 +317,16 @@ impl Reader {
             }
             _ => {}
         }
+    }
+    /// Something a popup about to be listed may belong to.
+    fn heard_of(self: &Me, at: Ref, shows: bool) {
+        { let mut s = self.st.borrow_mut(); s.recent.push_back((Instant::now(), at.clone())); if s.recent.len() > 60 { s.recent.pop_front(); } }
+        let me = self.clone();
+        spawn_local(async move {
+            me.pid(&at.0).await;
+            me.heard.notify_waiters();
+            if shows { me.inner_question(at).await; }
+        });
     }
     async fn look_fresh(self: Me) {
         let new = std::mem::take(&mut self.st.borrow_mut().fresh);
