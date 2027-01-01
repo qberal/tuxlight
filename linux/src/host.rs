@@ -463,6 +463,16 @@ impl Host {
         if d.held { self.input("NotifyPointerButton", &(0x110, false)); }
     }
 
+    /// Mutter films a window when its stream starts, then only when something changes in it. PipeWire loses that first picture when
+    /// this side is too busy, with other windows for instance: one where nothing moves would never appear.
+    fn insist(&self, sid: u32, win: u64) {
+        let Some(s) = self.streams().get(&sid).map(|s| s.0.clone()) else { return };
+        for ms in [600, 1200, 2400] {   // 30 at once take up to 400 ms by themselves; not for ever, GNOME may have nothing to film
+            if s.seen(Duration::from_millis(ms)) { return; }
+            log!("stream {sid}: no picture yet");
+            fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Redraw", &(win,));
+        }
+    }
     fn input<B: serde::Serialize + DynamicType>(&self, method: &str, body: &B) { fire(&self.bus, RD.0, &self.input, RD_SESSION, method, body) }
 
     fn open(&self, sid: u32, win: u64, screen: Option<(u32, u32, u8)>) {
@@ -471,7 +481,7 @@ impl Host {
             if !self.asked().contains_key(&sid) { return; }   // closed in the meantime
             if i > 0 { log!("stream {sid}: again"); thread::sleep(Duration::from_millis(250 * i)); }
             if self.try_open(sid, win, screen).is_some() {
-                if !self.asked().contains_key(&sid) { self.close(sid); }
+                if !self.asked().contains_key(&sid) { self.close(sid); } else if win != DESKTOP && !is_area(win) { self.insist(sid, win); }
                 return;
             }
             if win != DESKTOP && !self.tables().margins.contains_key(&win) { break; }   // no longer there
