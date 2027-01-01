@@ -63,17 +63,23 @@ final class Clipboard {
             guard i + 5 + n <= d.count else { break }
             parts[d[i]] = d.subdata(in: i + 5..<i + 5 + n); i += 5 + n
         }
+        DispatchQueue.main.async { [self] in
+            guard on, !parts.isEmpty else { return }
+            board.clearContents()
+            if let t = parts[1] { board.setString(String(decoding: t, as: UTF8.self), forType: .string) }
+            if let h = parts[2] { board.setData(Clipboard.html(h), forType: .html) }
+            if let p = parts[3] { board.setData(p, forType: .png) }
+            seen = board.changeCount
+            log("clipboard: from the PC, \(parts.map { "\($0.key): \($0.value.count)" }.joined(separator: ", "))")
+            if let p = parts[3] { addTiff(p, seen) }
+        }
+    }
+    /// Older Mac apps want a TIFF. Making it may take longer than the picture took to come: it joins the same copy a moment later.
+    /// Not promised: whoever asks would wait for our main thread, and after a crash some would get nothing.
+    private func addTiff(_ png: Data, _ count: Int) {
         work.async { [self] in
-            let tiff = parts[3].flatMap { NSBitmapImageRep(data: $0)?.tiffRepresentation }   // older Mac apps want that one
-            DispatchQueue.main.async { [self] in
-                guard on, !parts.isEmpty else { return }
-                board.clearContents()
-                if let t = parts[1] { board.setString(String(decoding: t, as: UTF8.self), forType: .string) }
-                if let h = parts[2] { board.setData(Clipboard.html(h), forType: .html) }
-                if let p = parts[3] { board.setData(p, forType: .png); if let tiff { board.setData(tiff, forType: .tiff) } }
-                seen = board.changeCount
-                log("clipboard: from the PC, \(parts.map { "\($0.key): \($0.value.count)" }.joined(separator: ", "))")
-            }
+            guard let tiff = NSBitmapImageRep(data: png)?.tiffRepresentation else { return }
+            DispatchQueue.main.async { [self] in if board.changeCount == count { board.setData(tiff, forType: .tiff) } }   // else something else was copied meanwhile
         }
     }
 }
