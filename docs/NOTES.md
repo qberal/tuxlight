@@ -97,3 +97,4 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - An SSH key kept in the Secure Enclave may refuse to sign while the Mac is locked: `Files` tries again less and less often.
 - Signed locally, the app may be asked for the microphone again after an update.
 - Do not start a second copy without `--channel`: both would fight for the same connection.
+- macOS takes the mounted folder away when the PC has not answered for about 20 s, while SSH may still live. `Files.watches` then connects it again. Its empty mount point takes no files (0500): a copy that goes on would leave them on the Mac, and nothing can be mounted on them.

@@ -16,13 +16,27 @@ final class Files {
     private let command = option("--share") ?? "d=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tuxlight.files; echo $d; exec ~/.local/bin/tuxlight share $d"
     private let remoteSocket = option("--share-socket")
 
+    /// macOS takes the disk away when the PC has not answered for long: a copy on a very slow line is enough. Then it comes back. What the user
+    /// ejects stays away: that is announced first.
+    private lazy var watches: Void = {
+        var asked = 0.0   // one that macOS refuses, for a file in use, says nothing about what comes later
+        for n in [NSWorkspace.willUnmountNotification, NSWorkspace.didUnmountNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: n, object: nil, queue: .main) { [weak self] m in
+                guard let self, (m.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path == Files.folder else { return }
+                if n == NSWorkspace.willUnmountNotification { asked = ProcessInfo.processInfo.systemUptime; return }
+                if ready, ProcessInfo.processInfo.systemUptime - asked > 30, !Files.mounted { log("files: macOS took the disk away"); process?.terminate() }
+                asked = 0
+            }
+        }
+    }()
+
     var on: Bool {
         get { shared.object(forKey: "files") as? Bool ?? true }
         set { shared.set(newValue, forKey: "files"); if newValue { start() } else { stop() } }
     }
 
     /// Connected to the PC: the disk comes too, and comes back when its own connection drops.
-    func start() { wanted = true; if on, process == nil { connect() } }
+    func start() { wanted = true; _ = watches; if on, process == nil { connect() } }
 
     private func connect() {
         guard wanted, on, process == nil else { return }
@@ -57,6 +71,8 @@ final class Files {
     }
     private func mount() {
         if Files.mounted { Files.unmount(dead: true) }   // from a run that ended badly
+        // Nobody writes there without the disk: a copy that goes on when it is taken away would leave files on the Mac.
+        if mkdir(Files.folder, 0o500) != 0, !Files.mounted { chmod(Files.folder, 0o500) }   // there already, from a run that ended badly
         do { try FileManager.default.createDirectory(atPath: Files.folder, withIntermediateDirectories: true) } catch { return log("files: \(error.localizedDescription)") }
         // soft and deadtimeout: a PC that disappears gives an error, never a frozen Finder.
         let how = "vers=3,proto=ticotsord,port=\(socket),mountport=\(socket),soft,intr,locallocks,rsize=262144,wsize=262144,readahead=16,rdirplus,acregmin=1,acregmax=10,acdirmin=1,acdirmax=5,retrycnt=0,timeo=100,retrans=2,deadtimeout=20"
