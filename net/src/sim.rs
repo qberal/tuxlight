@@ -218,3 +218,60 @@ fn table() {
         println!("{name:16} | med {:5.1} p95 {:5.1} max {:6.1} ms    | {:3.0} img/s, age med {:5.1} p95 {:5.1} max {:6.1}, {:3.0} ko | {:4.1} %      | {:5.0} ms (max {:.0})", q(&extra, 0.5), q(&extra, 0.95), q(&extra, 1.), shown as f64 / 36., q(&age, 0.5), q(&age, 0.95), q(&age, 1.), q(&sizes, 0.5), lost_sound.0 as f64 * 100. / lost_sound.1 as f64, q(&keyt, 0.5), q(&keyt, 1.));
     }
 }
+
+/// More is on its way than keys may follow, just when the first one is to be said again with the second; then it turns out to have arrived.
+#[test]
+fn held_back() {
+    let mut w = World::new(NETS[0].1, NETS[0].2, 1);
+    let press = |w: &mut World, n: u32| w.ends[1].say(b'K', n, &[&[n as u8; 30]]);
+    press(&mut w, 1);
+    let mut p = w.ends[1].transmit(w.now).unwrap();
+    assert!(w.ends[0].receive(w.now, &mut p));
+    w.now += 30 * MS;
+    let mut answer = w.ends[0].transmit(w.now).unwrap();
+    press(&mut w, 2);
+    w.ends[1].pace.inflight += 4 << 20;
+    while w.ends[1].transmit(w.now).is_some() {}
+    assert!(w.ends[1].receive(w.now, &mut answer));
+    w.ends[1].pace.inflight -= 4 << 20;
+    let mut heard = vec![];
+    for n in 3..=5 {
+        press(&mut w, n);
+        let until = w.now + 300 * MS;
+        while w.now < until { for (e, x) in w.step(until) { if let Event::Message { kind: b'K', sid, body } = x { assert!(e == 0 && body == [sid as u8; 30]); heard.push(sid); } } }
+    }
+    assert_eq!(heard, [1, 2, 3, 4, 5]);
+}
+
+/// Large copies both ways while both ends keep talking, on fast networks that go deaf: everything is there afterwards, once, whole and in order.
+#[test]
+fn talk_during_copies() {
+    let copy: Vec<u8> = (0..16_000_000u32).map(|i| (i ^ i >> 8 ^ i >> 16) as u8).collect();
+    let mut most = 0;
+    for seed in 1..=6u64 {
+        let mut d = Dice(seed * 31);
+        let mut net = way(1. + d.roll() * 20., d.roll() * 4., d.roll() * 0.004, d.roll() * 0.5, 300. + d.roll() * 600., 4 << 20);
+        net.deaf = ((300. + d.roll() * 400.) as Us * MS, (60. + d.roll() * 80.) as Us * MS);
+        let mut w = World::new(net, net, seed);
+        let (mut said, mut heard, mut copied) = ([0u32; 2], [0u32; 2], [0; 2]);
+        let start = w.now + 1000 * MS;
+        let (end, mut next, mut began) = (start + 2000 * MS, [w.now; 2], false);
+        while w.now < end + 20_000 * MS && (w.now < end || heard != [said[1], said[0]] || copied != [1; 2]) {
+            for e in 0..2 { if w.now >= next[e] && w.now < end {
+                said[e] += 1; next[e] = w.now + (d.roll() * 40_000.) as Us;
+                let b = vec![said[e] as u8; d.below(60)]; w.ends[e].say(b'K', said[e], &[&b]);
+            } }
+            if w.now >= start && !began { began = true; for e in 0..2 { w.ends[e].say_later(b'T', 1, &[&copy]); } }
+            let until = if w.now < end { next[0].min(next[1]).max(w.now + 1) } else { w.now + 100 * MS };
+            for (e, x) in w.step(until) { match x {
+                Event::Message { kind: b'K', sid, body } => { assert_eq!(sid, heard[e] + 1, "seed {seed}"); assert!(body.iter().all(|b| *b == sid as u8), "seed {seed}"); heard[e] = sid; }
+                Event::Message { kind: b'T', body, .. } => { assert!(body == copy, "seed {seed}"); copied[e] += 1; }
+                Event::Up => {}
+                x => panic!("{x:?}"),
+            } }
+            most = most.max(w.ends[0].pace.inflight).max(w.ends[1].pace.inflight);
+        }
+        assert_eq!((heard, copied), ([said[1], said[0]], [1; 2]), "seed {seed}");
+    }
+    assert!(most > 4 << 20, "never more on its way than lane 0 may follow: {most}");
+}
