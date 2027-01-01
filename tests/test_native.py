@@ -30,16 +30,19 @@ if part == "gtk":
     check("curseurs reconnus", h.shapes and "?" not in h.shapes, h.shapes)
     # GTK 3 only announces a new window of the program for a menu made on the spot.
     z = subprocess.Popen(["gjs", HERE + "/menu3.js"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); f = h.wait(lambda: next((x for x in h.windows if x["title"] == "Menu trois"), None), 10); h.send("O", 3, struct.pack("<Q", f["id"])); h.wait(lambda: h.frames.get(3)); h.send("F", 3); time.sleep(.6); took = []
+    texts = lambda m: [i.get("text") for i in (m or {}).get("items", [])]; closed = lambda: h.wait(lambda: not any(x["popup"] for x in h.windows))
     for turn in range(6):
-        t = time.monotonic(); h.right(3, 200, 200 + turn); m = h.heard("menu", since=t); took.append(m and m.get("ms")); texts = [i.get("text") for i in (m or {}).get("items", [])]
-        if texts != ["couper", "copier", "coller", "autres"]: check(f"GTK 3 : menu lu, tour {turn}", False, m); h.key(1); time.sleep(.5); continue
+        t = time.monotonic(); h.right(3, 200, 200 + turn); m = h.heard("menu", since=t); took.append(m and m.get("ms"))
+        if texts(m) != [f"{x} {turn + 1}" for x in ("couper", "copier", "coller", "autres")]: check(f"GTK 3 : menu lu, tour {turn}", False, m); h.key(1); time.sleep(.5); continue
         if turn == 5:
-            t = time.monotonic(); h.json(expand=m["items"][3]["key"], menu=m["menu"]); m = h.wait(lambda: next((o for at, o in h.said if at >= t and o.get("sub")), None)); check("GTK 3 : sous-menu lu", m and [i["text"] for i in m["items"]] == ["dedans", "dehors"], m)
-        want = m["items"][turn % 2]; h.json(choose=want["key"]); check(f"GTK 3 : choisi, tour {turn}", h.wait(lambda: any(x["title"] == "Menu trois " + want["text"] for x in h.windows)), want["text"]); h.wait(lambda: not any(x["popup"] for x in h.windows)); time.sleep(.2)
+            t = time.monotonic(); h.json(expand=m["items"][3]["key"], menu=m["menu"]); m = h.wait(lambda: next((o for at, o in h.said if at >= t and o.get("sub")), None)); check("GTK 3 : sous-menu lu", texts(m) == ["dedans 6", "dehors 6"], m)
+        want = m["items"][turn % 2]; h.json(choose=want["key"]); check(f"GTK 3 : choisi, tour {turn}", h.wait(lambda: any(x["title"] == "Menu trois " + want["text"] for x in h.windows)), want["text"]); closed(); time.sleep(.2)
     check("GTK 3 : menus lus sans attendre", None not in took and st.median(took) < 200, took)
-    for turn in range(3):   # the menu that has just closed is still on the bus
-        t = time.monotonic(); h.right(3, 200, 200); h.heard("menu", since=t); h.key(1); h.wait(lambda: not any(x["popup"] for x in h.windows)); t = time.monotonic(); h.click(3, 200, f["h"] - 17); m = h.heard("menu", since=t)
-        check(f"GTK 3 : une liste n'est pas le menu d'avant, tour {turn}", m is not None and not m["items"], m); h.key(1); h.wait(lambda: not any(x["popup"] for x in h.windows)); time.sleep(.7)
+    for turn in range(6):   # the menu that has just closed is still on the bus: a context menu, then one of the bar, whose last entry has a submenu
+        t = time.monotonic(); h.click(3, 30, 49) if turn % 2 else h.right(3, 200, 200); m = h.heard("menu", since=t)
+        if turn % 2: check(f"GTK 3 : menu de la barre, tour {turn}", texts(m) == ["ouvrir", "fermer", "récents"], m)
+        h.key(1); closed(); t = time.monotonic(); h.click(3, 200, f["h"] - 17); m = h.heard("menu", since=t)
+        check(f"GTK 3 : une liste n'est pas le menu d'avant, tour {turn}", m is not None and not m["items"], m); h.key(1); closed(); time.sleep(.7)
     z.kill(); h.wait(lambda: not any("Menu trois" in x["title"] for x in h.windows))
     h.click(1, 300, 300); [h.key(c) for c in (30, 48)]; time.sleep(.4); h.json(type="éœ"); check("texte sans touche", h.wait(lambda: any("abéœ" in x["title"] for x in h.windows)), [x["title"] for x in h.windows])
     for args, kinds in (("--question --title=Essai --text='On continue ?'", ["text", "button", "button"]), ("--password --title=Secret", ["entry", "button", "button"]), ("--info --text='Fini.'", ["text", "button"])):

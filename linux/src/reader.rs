@@ -225,16 +225,25 @@ impl Reader {
     }
 
     async fn shows(&self, r: &Ref) -> bool { self.ask::<Vec<u32>>(r, ACC, "GetState").await.is_some_and(|s| s.first().is_some_and(|s| s >> Is::Showing as u32 & 1 == 1)) }
+    async fn first(&self, r: &Ref) -> Option<Ref> { self.ask::<Vec<Ref>>(r, ACC, "GetChildren").await?.into_iter().next() }
 
-    /// The menu this object belongs to, or that this window is made of: not one that has just closed, it is still there.
+    /// The menu this object belongs to, or that this window is made of.
     async fn climb(&self, from: Ref) -> Option<Ref> {
+        if !self.shows(&from).await { return None; }   // its menu has closed meanwhile: GTK 3 keeps those, and they can still be chosen from
         let mut at = from;
-        for _ in 0..25 {
+        for up in 0..25 {
             if at.1.as_str() == NULL { return None; }
             let (role, parent) = tokio::join!(self.role(&at), self.parent(&at));
-            if [role::MENU, role::POPUP_MENU].contains(&role) { return Some(at); }
+            if [role::MENU, role::POPUP_MENU].contains(&role) {
+                // An entry with a submenu is called a menu too. When it has only appeared with the menu it is in, its own is still closed.
+                if up == 0 && let Some(p) = &parent && self.role(p).await == role::MENU {
+                    let open = match self.first(&at).await { Some(k) => self.shows(&k).await, None => false };
+                    if !open { return parent; }
+                }
+                return Some(at);
+            }
             if [role::FRAME, role::APPLICATION].contains(&role) { return None; }
-            if role == role::WINDOW && let Some(k) = self.ask::<Vec<Ref>>(&at, ACC, "GetChildren").await?.into_iter().next() && role::MENU == self.role(&k).await && self.shows(&k).await { return Some(k); }
+            if role == role::WINDOW && let Some(k) = self.first(&at).await && role::MENU == self.role(&k).await { return Some(k); }
             at = parent?;
         }
         None
