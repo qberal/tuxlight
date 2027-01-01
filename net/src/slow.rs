@@ -45,6 +45,8 @@ pub struct Slow {
     left: f64,
     last: Us,
     told: Us,
+    /// What had been sent then.
+    known: u64,
     /// Bytes on their way while it gives way. 0: it does not. Since when it does.
     room: f64,
     gave: Us,
@@ -59,8 +61,9 @@ pub struct Slow {
     calm: (f64, Us),
     /// And how many ms our bytes were on their way then.
     takes: f64,
-    /// No giving way until then.
+    /// No giving way until then, and no limit at all.
     until: Us,
+    free: Us,
 }
 
 impl Slow {
@@ -75,9 +78,9 @@ impl Slow {
         self.asked = now;
         let blind = now - self.told > SECOND;
         let queue = queue.filter(|_| now >= self.until.max(self.found));
-        if let Some(a) = away { (self.away, self.told) = (a as f64, now); self.look(now, queue.is_some() && self.speed > 0., blind); }
+        if let Some(a) = away { (self.away, self.told, self.known) = (a as f64, now, self.sent); self.look(now, queue.is_some() && self.speed > 0., blind); }
         let limit = match queue {
-            None if near || blind => { (self.room, self.gave) = (0., now); f64::INFINITY }
+            None if near || blind || now < self.free => { (self.room, self.gave) = (0., now); f64::INFINITY }
             None => { (self.room, self.gave) = (0., now); (self.speed * SECOND as f64).max(128e3) * if now < self.until { 4. } else { 1. } }   // next to somebody else's it takes long to arrive
             Some(_) if self.speed == 0. => 0.,   // its socket was full all the time: once it is not, we know
             Some(q) => { self.steer(now, q); self.room.max(3000.) }
@@ -89,9 +92,12 @@ impl Slow {
         // More helps only if less is on its way than the least needs for a way that long. That is believed until what left before has gone: a round trip
         // does not tell how long our bytes take next to somebody else's.
         let enough = self.got >= least || now - self.gave < 3 * SECOND && queue.is_some_and(|(all, way, _)| self.away > least * (way + all) * 1500. + 4096.);
+        // Alone, its socket is soon no longer full: another copy fills it.
+        if blind && queue.is_some() && (now - self.gave) as f64 > 3e6 + 2. * (self.away + (self.sent - self.known) as f64) / self.speed.max(self.knew) { self.until = now + 60 * SECOND; }
         if self.left <= 0. && (blind || enough || (now - self.last) as f64 * least < n as f64) {
-            if now - self.last < SECOND * if self.speed == 0. { 2 } else { 20 } { return 0; }
-            self.until = now + 60 * SECOND;   // nobody can tell any more, or the connection is dead
+            if now - self.last < SECOND * if queue.is_none() || self.speed == 0. { 2 } else { 20 } { return 0; }
+            // Nobody can tell any more, the connection is dead, or what is on its way is another copy's.
+            (self.until, self.free) = (now + 60 * SECOND, now + 10 * SECOND);
         }
         self.last = now;
         self.sent += n as u64;
@@ -120,7 +126,7 @@ impl Slow {
         // It gets 0.4 of the speed before, or the queue goes, or it is a copy like any other for a while.
         if gives { self.held = now; }
         if now < self.until || now - self.began < 5 * SECOND { (self.knew, self.owed) = (self.speed, 0.); return; }
-        if !gives || self.late > 40. + 6. / self.got.max(0.01) { self.owed = (self.owed + (0.4 - self.got / self.knew) * (now - before) as f64).max(0.); }
+        if !gives || self.late > 40. + 6. / self.got.max(self.knew * 0.1).max(0.01) { self.owed = (self.owed + (0.4 - self.got / self.knew) * (now - before) as f64).max(0.); }
         if self.owed > 4e6 { self.until = now + 10 * SECOND; }
     }
 
@@ -172,10 +178,11 @@ mod tests {
     /// A line that does not exist: Mbit/s, ms there and back, bytes the router keeps, ms a radio adds now and then; from `after` s on, that many times as fast, and first
     /// nothing at all for `gap` s; `others`: ms that everything waits without us; `little`: for so many s no more than 20 KB each 50 ms
     /// are wanted; `video`: our own pictures take that part of the line until `stop` s, and less when they wait; `other`: somebody else copies too, as today, with that many bytes on
-    /// their way at most, `pieces`: and each so many bytes only when the ones before have arrived, as macOS reads the mounted folder.
+    /// their way at most, `pieces`: and each so many bytes only when the ones before have arrived, as macOS reads the mounted folder; `beside`: another copy
+    /// of ours over the same connection, which keeps that many bytes on their way, and was there 5 s earlier.
     #[derive(Clone, Copy, Debug)]
-    struct Line { mbit: f64, way: f64, room: f64, jitter: f64, after: f64, times: f64, gap: f64, others: f64, little: f64, video: f64, stop: f64, other: f64, pieces: bool }
-    const fn line(mbit: f64, way: f64, room: f64) -> Line { Line { mbit, way, room, jitter: 0., after: 1e9, times: 1., gap: 0., others: 0., little: 0., video: 0., stop: 1e9, other: 0., pieces: false } }
+    struct Line { mbit: f64, way: f64, room: f64, jitter: f64, after: f64, times: f64, gap: f64, others: f64, little: f64, video: f64, stop: f64, other: f64, pieces: bool, beside: f64 }
+    const fn line(mbit: f64, way: f64, room: f64) -> Line { Line { mbit, way, room, jitter: 0., after: 1e9, times: 1., gap: 0., others: 0., little: 0., video: 0., stop: 1e9, other: 0., pieces: false, beside: 0. } }
 
     /// What is said about the queue.
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -187,22 +194,25 @@ mod tests {
         let (mut back, mut waits, mut late, mut heard) = (VecDeque::<(u64, f64)>::new(), vec![], VecDeque::from([0f64; 4]), None);
         let (mut flying, mut stuck, mut lost, mut want, mut video, mut takes) = (0f64, 0f64, 0u64, f64::MAX, 0f64, l.video);
         let (mut their, mut their_window, mut their_back, mut on_way, mut piece, mut their_loss) = (0f64, 14e3, VecDeque::<(u64, f64)>::new(), 0f64, l.other, 0u64);
+        let (mut put, mut last, mut came) = (0f64, 0f64, 0f64);   // into the socket, the last of ours, out at the other end
         for ms in 1..4_000_000u64 {
             let (now, t) = (ms * 1000, ms as f64 / 1000. - l.after);
             let rate = l.mbit * 125. * if t < 0. { 1. } else if t < l.gap { 1e-3 } else { l.times };
             if ms >= lost { stuck = 0.; }   // what came after a lost packet counts as arrived only once that one has
-            while let Some(b) = back.front().filter(|b| b.0 <= ms).copied() { back.pop_front(); flying -= b.1; if ms < lost { stuck += b.1; } if window < 4e6 { window += if lost == 0 { b.1 } else { b.1 * 1448. * 8. / window }; } }
-            if left <= 0. && kept + socket + flying < 1. { return (ms as f64 / 1000., waits); }
+            while let Some(b) = back.front().filter(|b| b.0 <= ms).copied() { back.pop_front(); flying -= b.1; came += b.1; if ms < lost { stuck += b.1; } if window < 4e6 { window += if lost == 0 { b.1 } else { b.1 * 1448. * 8. / window }; } }
+            if left <= 0. && kept < 1. && came > last - 1. { return (ms as f64 / 1000., waits); }
             // As the programs do it: pieces of 256 KB, asked again every 2 ms. ssh keeps 2 MB, and its socket, up to 4, says nothing when it is full.
+            let free = (full - socket - flying - stuck).max(0.);
+            let go = if l.beside == 0. { 0. } else if gives { (free / 2.).min((l.beside - full + free).max(0.)) } else { free / 2. }; socket += go; put += go;
             if ms as f64 / 1000. > l.little { want = f64::MAX; } else if ms % 50 == 0 { want = 20e3; }
-            while left > 0. && kept < 2e6 && want > 0. {
+            while left > 0. && kept < 2e6 && want > 0. && (l.beside == 0. || ms > 5000) {
                 let wish = left.min(262_144.).min(want) as usize;
                 let n = if gives { s.next(now, l.way < 10., (socket + flying + stuck < full * 0.87).then_some((socket + flying + stuck) as u64), heard, wish) } else { wish };
                 if n == 0 { break; }
                 kept += n as f64; left -= n as f64; want -= n as f64;
-                let go = kept.min((full - socket - flying - stuck).max(0.)); kept -= go; socket += go;
+                let go = kept.min((full - socket - flying - stuck).max(0.)); kept -= go; socket += go; put += go; if go > 0. { last = put; }
             }
-            let go = kept.min((full - socket - flying - stuck).max(0.)); kept -= go; socket += go;
+            let go = kept.min((full - socket - flying - stuck).max(0.)); kept -= go; socket += go; put += go; if go > 0. { last = put; }
             if kept > 0. && window > full * 0.8 && full < 4e6 { full *= 1.1; }
             let go = socket.min((window - flying).max(0.)); socket -= go; flying += go; queue += go;
             while let Some(b) = their_back.front().filter(|b| b.0 <= ms).copied() { their_back.pop_front(); on_way -= b.1; their_window = (their_window + if their_loss == 0 { b.1 } else { b.1 * 1448. * 8. / their_window }).min(l.other.max(14e3)); }
@@ -295,7 +305,17 @@ mod tests {
                 if n < 262_144 { idle += 2; most = most.max(idle); } else { idle = 0; }
             }
             println!("nobody can tell, near {near}, told for {told} ms, a queue {}: waits {most} ms", queue.is_some());
-            assert!(idle == 0 && most < if queue.is_none() { if near { 1 } else { 1100 } } else if told == 0 { 4100 } else { 22_100 }, "waits {most}, at the end {idle} ms");
+            assert!(idle == 0 && most < if queue.is_none() { if near { 1 } else { 1100 } } else { 4100 }, "waits {most}, at the end {idle} ms");
+        } } }
+    }
+    /// Two copies at once over the one connection: what the other has on its way is not ours to wait for.
+    #[test]
+    fn two_at_once() {
+        for (name, l, bytes) in LINES { for said in [Said::Nothing, Said::True] { for much in [0.05, 0.1, 0.3, 0.6, 1e3] {
+            let (l, bytes) = (Line { beside: l.mbit * 125e3 * much, ..l }, bytes / 2.);
+            let (was, is) = (copy(l, bytes, false, said, &mut Dice(7)).0, copy(l, bytes, true, said, &mut Dice(7)).0);
+            println!("{name:10} two at once, {much} s of the line, {said:?}: {was:.1} -> {is:.1} s");
+            assert!(is < was * if said == Said::Nothing { 1.05 } else { 1.3 } + 1., "{name}: {was} -> {is}");
         } } }
     }
     /// Somebody else copies over the same line, and takes what we leave: that helps no key, and the copy still has to get its part.
@@ -331,11 +351,12 @@ mod tests {
         for i in seed..seed + n {
             let d = &mut Dice(i * 7919 + 1); for _ in 0..9 { d.roll(); }
             let mbit = 0.3 * 1000f64.powf(d.roll());
-            let l = Line { mbit, way: 1. * 300f64.powf(d.roll()), room: mbit * 125. * (20. + 1500. * d.roll()), jitter: 100. * d.roll() * (d.roll() > 0.5) as u32 as f64, after: 1. + 20. * d.roll(), times: 10f64.powf(2. * d.roll() - 1.), gap: 0., others: 0., little: 0., video: 0., stop: 1e9, other: 0., pieces: false };
+            let l = Line { mbit, way: 1. * 300f64.powf(d.roll()), room: mbit * 125. * (20. + 1500. * d.roll()), jitter: 100. * d.roll() * (d.roll() > 0.5) as u32 as f64, after: 1. + 20. * d.roll(), times: 10f64.powf(2. * d.roll() - 1.), gap: 0., others: 0., little: 0., video: 0., stop: 1e9, other: 0., pieces: false, beside: 0. };
             let l = Line { gap: if d.roll() < 0.3 { 6. * d.roll() } else { 0. }, others: if d.roll() < 0.3 { 300. * d.roll() } else { 0. }, ..l };
             let (bytes, said) = ((mbit * 125e3 * (2. + 40. * d.roll())).floor(), if d.roll() < 0.5 { Said::True } else { Said::Nonsense });
             let l = Line { little: if d.roll() < 0.3 { 12. * d.roll() } else { 0. }, video: if d.roll() < 0.3 { 0.8 * d.roll() } else { 0. }, ..l };
             let l = Line { other: if d.roll() < 0.3 { 4e6 * d.roll() } else { 0. }, pieces: d.roll() < 0.5, ..l };
+            let l = Line { beside: if d.roll() < 0.2 { mbit * 125e3 * 3. * d.roll() } else { 0. }, ..l };
             let (was, is) = (copy(l, bytes, false, said, &mut Dice(i)).0, copy(l, bytes, true, said, &mut Dice(i)).0);
             // Compared with today's copy on the line at its slowest: what comes later may meet a slower one, and a faster one cannot be seen behind a queue
             // that is not there.
