@@ -186,7 +186,7 @@ impl Core {
     pub fn new(keys: &[u8; 64], first: bool, now: Us) -> Core {
         let (a, b): (&[u8; 32], &[u8; 32]) = (keys[..32].try_into().unwrap(), keys[32..].try_into().unwrap());
         let (s, o) = if first { (a, b) } else { (b, a) };
-        Core { seal: key(s), open: key(o), pace: Pace::default(), counts: Counts::default(), events: VecDeque::new(), number: 0, seen: vec![], floor: 0, last_at: 0, news: 0, answer_at: None, heard: now, newest: false, up: false, over: false,
+        Core { seal: key(s), open: key(o), pace: Pace::new(first), counts: Counts::default(), events: VecDeque::new(), number: 0, seen: vec![], floor: 0, last_at: 0, news: 0, answer_at: None, heard: now, newest: false, up: false, over: false,
             lanes_in: Default::default(), coming: HashMap::new(), sounds: HashMap::new(), lanes: Default::default(), leaving: VecDeque::new(), numbers: HashMap::new(), sound: VecDeque::new(), sound_before: None, sound_no: 0,
             sent: VecDeque::new(), sent_from: 0, answered: None, asked: 0, tries: 0, spare_probe: if first { 1 } else { 0 }, spoke: 0, share: 0, goodbye: 0 }
     }
@@ -267,7 +267,9 @@ impl Core {
             let l = &mut self.lanes[0];
             let fresh = l.end() - l.sent;
             if l.sent > l.base && l.end() - l.base <= 500 && fresh > 0 && fresh < 200 || echo && l.end() - l.base <= 1000 { l.lost.0.clear(); l.sent = l.base; }
-            while l.waiting() && p.len() + 12 + 32 < 8 + ROOM && self.pace.inflight < 4 << 20 {
+            // Nobody answers: a key tells the other end that the line is back, however much was on its way.
+            let room = self.pace.inflight < 4 << 20 || self.tries > 0 && fresh < 1000;
+            while l.waiting() && p.len() + 12 + 32 < 8 + ROOM && room {
                 let Some((a, b)) = l.next(8 + ROOM - p.len() - 12) else { break };
                 Self::write_lane(l, 0, a, b, &mut p);
                 what.push(What::Lane(0, a, b));
