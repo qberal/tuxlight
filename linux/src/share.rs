@@ -20,7 +20,7 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 const MOST: usize = 256 << 10; // bytes in one read or write
-const LITTER: usize = 64 << 20; // memory for what macOS scatters
+const LITTER: usize = 64 << 20; // memory for what macOS scatters; the oldest leave when there is no more
 
 /// NFS status codes.
 type Code = u32;
@@ -66,8 +66,8 @@ impl<'a> In<'a> {
 struct Time(i64, u32);
 /// Size, last change of the content, last change of anything.
 type Was = Option<(u64, Time, Time)>;
-/// A file macOS leaves beside another.
-struct Litter { id: u64, data: Vec<u8>, mode: u32, time: Time }
+/// A file macOS leaves beside another. `used`: the last number given when it was last asked for.
+struct Litter { id: u64, data: Vec<u8>, mode: u32, time: Time, used: u64 }
 
 /// Every file the Mac has heard of has a number, its handle. It stays when a folder above is renamed.
 struct Tree {
@@ -96,7 +96,7 @@ impl Tree {
         self.last
     }
     fn forget(&mut self, folder: u64, name: &OsStr) { if let Some(i) = self.ids.remove(&(folder, name.to_owned())) { self.nodes.remove(&i); } }
-    fn litter(&mut self, id: u64) -> Option<&mut Litter> { let k = self.nodes.get(&id)?.clone(); self.litter.get_mut(&k).filter(|l| l.id == id) }
+    fn litter(&mut self, id: u64) -> Option<&mut Litter> { let k = self.nodes.get(&id)?.clone(); let l = self.litter.get_mut(&k).filter(|l| l.id == id)?; self.last += 1; l.used = self.last; Some(l) }
     /// The name as it is written in this folder: as asked, or with its accents the other way.
     fn real(&self, folder: u64, name: &OsStr) -> Result<(PathBuf, OsString), Code> {
         let dir = self.path(folder)?;
@@ -114,7 +114,14 @@ impl Tree {
         self.forget(to.0, &to.1);
         if let Some(i) = self.ids.remove(&from) { self.nodes.insert(i, to.clone()); self.ids.insert(to, i); }
     }
-    fn room(&self) -> usize { LITTER.saturating_sub(self.litter.values().map(|l| l.data.len()).sum()) }
+    /// Room for `more` bytes in this one: those not used for longest leave, down to three quarters. The folder views of the Finder go last.
+    fn make_room(&mut self, id: u64, more: usize) {
+        let mut used = more + self.litter.values().map(|l| l.data.len()).sum::<usize>();
+        if used <= LITTER { return; }
+        let mut old: Vec<_> = self.litter.iter().filter(|(_, l)| l.id != id).map(|(k, l)| (k.1 == ".DS_Store", l.used, l.data.len(), k.clone())).collect();
+        old.sort_unstable();
+        for (_, _, n, k) in old { if used <= LITTER / 4 * 3 { break; } used -= n; self.litter.remove(&k); self.forget(k.0, &k.1); }
+    }
 }
 
 struct Share { tree: Mutex<Tree>, boot: u64, owner: Mutex<(u32, u32)> }
@@ -187,7 +194,7 @@ impl Share {
         self.after(o, id, who);
     }
     fn before(&self, id: u64) -> Was {
-        match self.place(id, |l, _| Ok((l.data.len() as u64, l.time, l.time))).ok()? {
+        match self.place(id, 0, |l| Ok((l.data.len() as u64, l.time, l.time))).ok()? {
             Place::Memory(w) => Some(w),
             Place::Disk(p) => fs::symlink_metadata(p).ok().map(|m| (m.len(), Time(m.mtime(), m.mtime_nsec() as u32), Time(m.ctime(), m.ctime_nsec() as u32))),
         }
@@ -263,7 +270,7 @@ impl Share {
                 *tail = Tail::After(id);
                 let mut b = vec![0; n];
                 // Not a lock kept while answering: attributes take it again.
-                let p = self.place(id, |l, _| {
+                let p = self.place(id, 0, |l| {
                     let d = l.data.get(at as usize..).unwrap_or(&[]);
                     let k = d.len().min(n);
                     b[..k].copy_from_slice(&d[..k]);
@@ -285,9 +292,9 @@ impl Share {
                 let (id, at, _, _) = (i.handle()?, i.u64()?, i.u32()?, i.u32()?);
                 *tail = Tail::Changed(id);
                 let (d, was) = (i.bytes()?, self.before(id));
-                let p = self.place(id, |l, room| {
-                    let end = (at as usize).checked_add(d.len()).ok_or(INVAL)?;
-                    if end > l.data.len() { if end - l.data.len() > room { return Err(NOSPC); } l.data.resize(end, 0); }
+                let end = (at as usize).saturating_add(d.len());
+                let p = self.place(id, end, |l| {
+                    if end > l.data.len() { l.data.resize(end, 0); }
                     l.data[at as usize..end].copy_from_slice(d);
                     l.time = now();
                     Ok(())
@@ -401,19 +408,19 @@ impl Share {
     }
 
     fn set(&self, id: u64, s: &Set) -> Answer {
-        let p = self.place(id, |l, room| {
-            if let Some(n) = s.size { if (n as usize).saturating_sub(l.data.len()) > room { return Err(NOSPC); } l.data.resize(n as usize, 0); }
+        let p = self.place(id, s.size.unwrap_or(0) as usize, |l| {
+            if let Some(n) = s.size { l.data.resize(n as usize, 0); }
             if let Some(m) = s.mode { l.mode = m; }
             l.time = now();
             Ok(())
         })?;
         if let Place::Disk(p) = p { apply(&p, s) } else { Ok(()) }
     }
-    /// Something done at once with a file kept in memory, or where the file is on the disk. Holds the lock only meanwhile.
-    fn place<T>(&self, id: u64, f: impl FnOnce(&mut Litter, usize) -> Result<T, Code>) -> Result<Place<T>, Code> {
+    /// Something done at once with a file kept in memory, which may grow up to `end`, or where the file is on the disk. Holds the lock only meanwhile.
+    fn place<T>(&self, id: u64, end: usize, f: impl FnOnce(&mut Litter) -> Result<T, Code>) -> Result<Place<T>, Code> {
         let mut t = self.tree();
-        let room = t.room();
-        match t.litter(id) { Some(l) => f(l, room).map(Place::Memory), None => t.path(id).map(Place::Disk) }
+        if let Some(had) = t.litter(id).map(|l| l.data.len()) && end > had { if end > LITTER { return Err(NOSPC); } t.make_room(id, end - had); }
+        match t.litter(id) { Some(l) => f(l).map(Place::Memory), None => t.path(id).map(Place::Disk) }
     }
 
     fn look(&self, folder: u64, name: &OsStr) -> Result<u64, Code> {
@@ -433,7 +440,7 @@ impl Share {
         let id = if is_litter(name) && fs::symlink_metadata(&p).is_err() {
             let k = (folder, name.to_owned());
             if let Some(l) = t.litter.get_mut(&k) { if how != 0 { return Err(EXIST); } l.data.clear(); l.id }
-            else { let id = t.id(folder, name); t.litter.insert(k, Litter { id, data: vec![], mode: mode.unwrap_or(0o644), time: now() }); id }
+            else { let id = t.id(folder, name); t.litter.insert(k, Litter { id, data: vec![], mode: mode.unwrap_or(0o644), time: now(), used: id }); id }
         } else {
             make(&p)?;
             t.id(folder, &real)
@@ -611,4 +618,74 @@ pub fn serve(socket: &str, folder: Option<&str>) -> io::Result<()> {
     let _ = io::copy(&mut io::stdin(), &mut io::sink()); // the Mac hung up
     let _ = fs::remove_file(socket);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Files kept in memory, written, cut, renamed and removed at random: nothing is refused, what was just touched is whole,
+    /// those not used for longest leave first, and all of them fit.
+    #[test]
+    fn what_macos_scatters_fits() {
+        let root = std::env::temp_dir().join(format!("tl-litter-{}", std::process::id()));
+        fs::create_dir_all(root.join("full/x")).unwrap();
+        let tree = Tree { root: root.clone(), nodes: HashMap::new(), ids: HashMap::new(), litter: HashMap::new(), last: ROOT, lists: VecDeque::new() };
+        let share = Share { tree: Mutex::new(tree), boot: 0, owner: Mutex::new((501, 20)) };
+        let place = |folder: u64, name: &str| { let mut o = Out::default(); o.bytes(&folder.to_be_bytes()); o.bytes(name.as_bytes()); o };
+        let call = |n, o: Out| { let r = share.nfs(n, &mut In(&o.0), (501, 20)).unwrap(); (u32::from_be_bytes(r[..4].try_into().unwrap()), r) };
+        let mut seed = 1u64;
+        let mut dice = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 20) as usize % n };
+        let mut known: HashMap<String, (usize, Vec<u8>)> = HashMap::new(); // -> when, content
+        let mut left = 0;
+        for now in 0..1500 {
+            let name = match dice(100) { 0 => ".DS_Store".into(), n => format!("._{n}") };
+            match dice(10) {
+                0 => assert_eq!(call(12, place(ROOT, &name)).0, if known.remove(&name).is_some() { 0 } else { NOENT }),
+                1 if known.contains_key(&name) => { // onto another, onto a folder that refuses, or in place
+                    let to = ["._1", "full", "real"][dice(3)];
+                    let mut o = place(ROOT, &name); o.0.extend(place(ROOT, to).0);
+                    assert_eq!(call(14, o).0, if to == "full" { ISDIR } else { 0 });
+                    if to != "full" { let f = known.remove(&name).unwrap(); if to == "real" { assert!(fs::read(root.join(to)).unwrap() == f.1); } else { known.insert(to.into(), f); } }
+                }
+                n => {
+                    let again = n > 5 && known.contains_key(&name); // not made anew
+                    let mut o = place(ROOT, &name); if !again { for _ in 0..7 { o.u32(0); } }
+                    let (e, r) = call(if again { 3 } else { 8 }, o);
+                    assert_eq!(e, 0);
+                    let mut whole = if again { known[&name].1.clone() } else { vec![] };
+                    let mut o = Out::default(); o.0.extend(if again { &r[4..16] } else { &r[8..20] }); // its handle
+                    let (at, d) = (dice(3 << 20), vec![now as u8; 1 + dice(MOST)]);
+                    match n {
+                        2 => { for v in [0, 0, 0, 1] { o.u32(v); } o.u64(at as u64); for _ in 0..3 { o.u32(0); } assert_eq!(call(2, o).0, 0); whole.resize(at, 0); }
+                        3 => {} // empty
+                        9 if again => {} // only looked at
+                        _ => {
+                            o.u64(at as u64); o.u32(d.len() as u32); o.u32(2); o.bytes(&d);
+                            assert_eq!(call(7, o).0, 0);
+                            whole.resize(whole.len().max(at + d.len()), 0); whole[at..at + d.len()].copy_from_slice(&d);
+                        }
+                    }
+                    known.insert(name.clone(), (now, whole));
+                }
+            }
+            let t = share.tree();
+            let of = |n: &str| t.litter.get(&(ROOT, n.into()));
+            assert!(t.litter.values().map(|l| l.data.len()).sum::<usize>() <= LITTER);
+            let gone: Vec<_> = known.iter().filter(|(n, _)| of(n).is_none()).map(|(n, f)| (n.clone(), f.0)).collect();
+            for (n, _) in &gone { known.remove(n); }
+            for (n, when) in &gone { assert!(known.iter().all(|(k, f)| if n == ".DS_Store" { *k == name } else { k == ".DS_Store" || f.0 > *when })); }
+            left += gone.len();
+            assert_eq!((t.litter.len(), t.ids.len(), t.nodes.len()), (known.len(), t.nodes.len(), known.len() + t.ids.contains_key(&(ROOT, "real".into())) as usize));
+            for (n, f) in &known { if n == &name || now % 100 == 0 { assert!(of(n).unwrap().data == f.1); } }
+        }
+        assert!(left > 100);
+        // One alone may take everything, not more.
+        let mut o = place(ROOT, "._alone"); for _ in 0..7 { o.u32(0); }
+        call(8, o);
+        let id = share.look(ROOT, OsStr::new("._alone")).unwrap();
+        let size = |n| share.set(id, &Set { size: Some(n), ..Default::default() });
+        assert_eq!((size(LITTER as u64), size(LITTER as u64 + 1), size(u64::MAX), share.tree().litter.len()), (Ok(()), Err(NOSPC), Err(NOSPC), 1));
+        fs::remove_dir_all(root).unwrap();
+    }
 }
