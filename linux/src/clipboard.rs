@@ -24,6 +24,8 @@ const SESSION: &str = "org.gnome.Mutter.RemoteDesktop.Session";
 const MAX: usize = 32 << 20;
 const TEXT: [&str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"];
 /// Password managers mark secrets with this; those never leave the PC.
+/// GNOME keeps a copy of what is copied and offers it again when its owner goes, in one type and without the mark; the extension does too,
+/// after a text typed by pasting. So a marked copy is read here, and remembered as a number, to know it again.
 const SECRET: &str = "x-kde-passwordManagerHint";
 /// Apps often take the clipboard several times in a row: only the last one counts.
 const SETTLE: Duration = Duration::from_millis(80);
@@ -48,13 +50,16 @@ pub enum Event {
 type Piece = (u8, Arc<Vec<u8>>);
 /// `old`: something was copied here since.
 struct Coming { no: u32, old: bool }
+/// The last marked copy. `Unread`: its owner went before we could read it.
+#[derive(Clone, Copy, PartialEq)]
+enum Marked { No, Unread, Read(u64) }
 /// `newest`: the last number of the Mac. `said`: ours.
-struct Board { bus: Connection, session: String, held: Vec<Piece>, last: u64, newest: u32, said: u32, coming: Option<Coming> }
+struct Board { bus: Connection, session: String, held: Vec<Piece>, last: u64, newest: u32, said: u32, coming: Option<Coming>, marked: Marked }
 
 pub fn start(bus: Connection, session: String) -> Sender<Event> {
     let (tx, rx) = mpsc::channel();
     let run = move || {
-        let (mut b, mut on, mut types, mut due) = (Board { bus, session, held: vec![], last: 0, newest: 0, said: 0, coming: None }, false, vec![], None::<Instant>);
+        let (mut b, mut on, mut types, mut due) = (Board { bus, session, held: vec![], last: 0, newest: 0, said: 0, coming: None, marked: Marked::No }, false, vec![], None::<Instant>);
         let mut since = None::<Instant>;   // never disabled again: Mutter 46 then refuses to enable it a second time
         loop {
             let e = match due {
@@ -71,6 +76,7 @@ pub fn start(bus: Connection, session: String) -> Sender<Event> {
                 // GNOME first tells what is already there; the Mac keeps its own until something new is copied.
                 Ok(Event::Owner(t, mine)) => {
                     if let Some(c) = b.coming.as_mut().filter(|_| !t.is_empty()) { c.old |= !mine && typing().is_none(); }
+                    if !t.is_empty() { b.mark(&t, mine); }   // empty: the owner has gone, and GNOME comes next
                     due = (on && !mine && !t.is_empty() && since.is_some_and(|s| s.elapsed() > Duration::from_millis(200))).then(|| Instant::now() + SETTLE); types = t;
                 }
                 Ok(Event::Asked(mime, serial)) => b.hand(&b.held, &mime, serial),
@@ -166,20 +172,25 @@ impl Board {
         });
     }
 
+    /// The text, or else the picture: office apps also offer a picture of the text.
+    fn first(&self, types: &[String]) -> Option<Piece> {
+        let has = |t: &str| types.iter().any(|x| x == t);
+        let (what, d) = match TEXT.iter().find(|t| has(t)) { Some(t) => (1, utf8(self.read(t)?)), None if has("image/png") => (3, self.read("image/png")?), None => return None };
+        (!d.is_empty()).then(|| (what, Arc::new(d)))
+    }
+    /// At once, also while nothing is shared: its owner may go right after.
+    fn mark(&mut self, types: &[String], mine: bool) {
+        if types.iter().any(|t| t == SECRET) { self.marked = self.first(types).map_or(Marked::Unread, |p| Marked::Read(digest(&p))); }
+        else if (mine || types.len() > 1) && self.marked == Marked::Unread { self.marked = Marked::No; }   // somebody else's
+    }
+
     /// Something was copied on the PC.
     fn take(&mut self, types: &[String]) {
         let has = |t: &str| types.iter().any(|x| x == t);
         if has(SECRET) { return; }
-        let mut out = vec![];
-        // Text first: office apps also offer a picture of the text.
-        if let Some(t) = TEXT.iter().find(|t| has(t)) {
-            let Some(text) = self.read(t).map(utf8).filter(|t| !t.is_empty()) else { return };
-            out.push((1u8, Arc::new(text)));
-        } else if has("image/png") {
-            let Some(png) = self.read("image/png").filter(|p| !p.is_empty()) else { return };
-            out.push((3, Arc::new(png)));
-        } else { return }
-        let d = digest(&out[0]);
+        let Some(p) = self.first(types) else { return };
+        let (d, mut out) = (digest(&p), vec![p]);
+        if types.len() == 1 && [Marked::Unread, Marked::Read(d)].contains(&self.marked) { self.marked = Marked::Read(d); return; }
         if d == self.last { return; }
         self.last = d;
         if out[0].0 == 1 && has("text/html") && let Some(h) = self.read("text/html").map(utf8).filter(|h| !h.is_empty() && h.len() < 4 << 20) { out.push((2, Arc::new(h))); }

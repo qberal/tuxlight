@@ -58,6 +58,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - An `Arc<Stream>` kept somewhere keeps its virtual screen: `Host::place` is a `Weak`.
 - `DisableClipboard` has no way back ("Already enabled" afterwards): keep the clipboard of the session and ignore what goes by when it is off.
 - A large copy is slower than the keys and than a small copy made after it: it is announced (`i`) ahead of its data (`T`), and each side numbers its copies, so that an old one does not replace a newer one. A packet lost can make the data come first. Who pastes before it is there gets what was there before.
+- GNOME (46 to 49) keeps a copy of what is copied, and offers it again when the window it came from closes: as `text/plain;charset=utf-8` only, so without the `x-kde-passwordManagerHint` of a password manager. `St.Clipboard.set_text`, which puts the clipboard back after a text typed by pasting, does the same. The host therefore reads what is marked as soon as it is copied, and keeps a number of it to know it again.
 - `SelectionWriteDone(false)` does nothing without `SelectionWrite` before it: the program that pastes stands still for 15 s.
 - GNOME reads the code of an extension file only once: `load` copies each version into a new folder (`~/.local/share/tuxlight`).
 - DING (the desktop icons of Ubuntu) replaces `global.get_window_actors` to hide its window.

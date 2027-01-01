@@ -17,7 +17,7 @@ png = b"\x89PNG\r\n\x1a\n" + os.urandom(6 << 20); t = time.monotonic(); copy(png
 def several(*a):
     p = subprocess.Popen(["gjs", ROOT + "/tests/copy.js", *a], stderr=subprocess.DEVNULL); check("  fenetre qui copie", bool(h.wait(lambda: any(w["title"] == "Copieur" and w["focus"] for w in h.windows), 4))); time.sleep(.2); h.key(30); return p
 p = several("text/plain;charset=utf-8::gras", "text/html::<b>gras</b>", "image/png::x"); g = fresh(4); check("PC -> Mac : texte + HTML", g == [{1: b"gras", 2: b"<b>gras</b>"}], g); p.wait()
-p = several("text/plain;charset=utf-8::motdepasse", "x-kde-passwordManagerHint::secret"); g = fresh(2.5); check("mot de passe : reste sur le PC", g == [], g); p.wait(); fresh(.3)
+p = several("text/plain;charset=utf-8::motdepasse", "x-kde-passwordManagerHint::secret"); g = fresh(2.5); check("mot de passe : reste sur le PC", g == [], g); p.wait(); g = fresh(.8); check("  aussi quand sa fenetre se ferme", g == [], g)
 
 h.send("T", 0, piece(1, "du Mac é".encode()) + piece(2, b"<i>du Mac</i>")); time.sleep(.3)
 check("Mac -> PC : texte", paste() == "du Mac é".encode(), paste()); check("Mac -> PC : HTML", paste("-t", "text/html") == b"<i>du Mac</i>"); check("vieux types aussi", paste("-t", "UTF8_STRING") == "du Mac é".encode())
@@ -48,7 +48,7 @@ coming(16, 1); h.send("i", 0, no(16)); time.sleep(.1); copy(b"apres"); g = fresh
 come(20, piece(1, big)); coming(20, 1); time.sleep(.2); copy(b"de plus"); g = fresh(); check("elle arrive avant son annonce (un paquet perdu) : rien n'est en suspens", [x.get(1) for x in g] == [b"de plus"] and paste() == b"de plus", g)
 coming(21, 1); time.sleep(.2); h.send("t", 0, b"\0\1"); h.send("t", 0, b"\1\1"); time.sleep(.2); come(21, piece(1, b"21" * 5000)); time.sleep(.3); check("arret et reprise pendant qu'elle arrive : elle est la", paste() == b"21" * 5000)
 coming(22, 3); time.sleep(.3); fresh(.1); copy(b"au meme instant"); time.sleep(.02); come(22, piece(3, png)); g = fresh(); check("copie sur le PC juste avant qu'elle arrive : ca part au Mac", [x.get(1) for x in g] == [b"au meme instant"] and paste() == b"au meme instant", [list(x) for x in g])
-p = several("text/plain;charset=utf-8::" + "s" * 9000, "x-kde-passwordManagerHint::secret"); g = fresh(1.5); check("mot de passe : pas meme annonce", g == [] and h.coming == [], h.coming); p.wait(); fresh(.5); h.coming.clear()
+p = several("text/plain;charset=utf-8::" + "s" * 9000, "x-kde-passwordManagerHint::secret"); g = fresh(1.5); check("mot de passe : pas meme annonce", g == [] and h.coming == [], h.coming); p.wait(); g = fresh(.8); check("  ni quand sa fenetre se ferme", g == [] and h.coming == [], h.coming)
 h.send("t", 0, b"\1"); time.sleep(.2); copy(b"vieux Mac"); g = fresh(); check("un Mac sans numeros : comme avant", g == [{1: b"vieux Mac"}] and h.coming == [], g)
 h.send("T", 0, piece(1, b"survit")); time.sleep(.5); h.close(); time.sleep(.5); check("reste colle apres le depart du Mac", paste() == b"survit", paste()); check("sortie propre", h.p.poll() == 0, h.p.poll())
 app.terminate(); print(open(OUT + "/clipboard.log").read()[-900:]); sys.exit(1 if fails else 0)

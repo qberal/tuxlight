@@ -1,6 +1,6 @@
 [package]
 name = "tuxlight"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2024"
 description = "Les fenêtres d'un PC Linux (GNOME Wayland) sur un Mac : côté PC"
 
