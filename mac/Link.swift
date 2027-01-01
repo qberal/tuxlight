@@ -264,14 +264,16 @@ final class Link {
         let hand = hand || type == "A" || "KB".contains(type) && body.last != 0
         if hand, away { return }
         writer.async { [self] in
+            let small = type == "U" ? voice.write(body) : nil   // v
             guard let v = locked({ way?.up == true ? way : nil }) else {
-                var m = Data(); m.put(UInt32(body.count)); m.put(type.asciiValue!); m.put(sid); m.append(body)
+                var m = Data()
+                for b in small ?? [body] { m.put(UInt32(b.count)); m.put(small == nil ? type.asciiValue! : 0x76); m.put(sid); m.append(b) }
                 return write(m)
             }
             // Pasting what was just copied: after it has arrived. Nothing else waits for a large copy.
             if type == "K", body.count == 5, body.get(0, as: UInt32.self) == 47, body[4] == 1 { tuxlight_after_all(v.wire) }
-            if type == "U", let all = voice.write(body) {
-                for p in all { p.withUnsafeBytes { tuxlight_say(v.wire, 2, 0x76, sid, $0.bindMemory(to: UInt8.self).baseAddress, p.count) } }   // v
+            if let small {
+                for p in small { p.withUnsafeBytes { tuxlight_say(v.wire, 2, 0x76, sid, $0.bindMemory(to: UInt8.self).baseAddress, p.count) } }
                 return
             }
             let how: UInt8 = type == "U" ? 2 : type == "T" && body.count > 4096 ? 1 : hand ? 3 : 0

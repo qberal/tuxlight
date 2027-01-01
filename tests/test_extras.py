@@ -1,5 +1,5 @@
 """Previews, small icons and sound. See player.py for the sound."""
-import base64, os
+import base64, ctypes, os
 src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_host.py")).read(); src = src.replace('"/host.log"', '"/extras.log"'); exec(src[:src.index('\nopen(OUT')])
 open(OUT + "/extras.log", "w").close(); T = os.environ["T"]
 def dump(): return json.JSONDecoder().raw_decode(subprocess.run(["pw-dump"], capture_output=True, text=True).stdout.strip())[0]  # it adds a second list when something changes meanwhile
@@ -52,10 +52,11 @@ sounds = []; read = h.said; before = default()
 real = subprocess.Popen(["python3", ROOT + "/tests/player.py", T]); j = h.wait(lambda: next((x for x in h.windows if x["title"] == "Joueur"), None), 8); player = h.wait(lambda: os.path.exists(T + "/pid") and open(T + "/pid").read(), 5)
 h.wait(lambda: linked(player), 3); check("son : sur le PC au depart", linked(player) == [before], linked(player))
 h.send("S", 0, b"\1" + j["appId"].encode()); h.wait(lambda: len(h.sound) > 80, 4)
-time.sleep(1); pcm = b"".join(d[8:] for d in h.sound); v = struct.unpack(f"<{len(pcm) // 2}h", pcm)[::2]; v = v[-24000:]
+opus = ctypes.CDLL("libopus.so.0"); opus.opus_decoder_create.restype = ctypes.c_void_p; ear = ctypes.c_void_p(opus.opus_decoder_create(48000, 2, ctypes.byref(ctypes.c_int()))); out = ctypes.create_string_buffer(1920)
+time.sleep(1); pcm = b"".join(out.raw for d in h.sound if opus.opus_decode(ear, d[4:], len(d) - 4, out, 480, 0) == 480); v = struct.unpack(f"<{len(pcm) // 2}h", pcm)[::2]; v = v[-24000:]
 top = max(v, default=0); hz = sum(a < 0 <= b for a, b in zip(v, v[1:])) * 48000 / max(len(v), 1)
-check("son : recu par le Mac", 60 < top < 140 and abs(hz - 440) < 8, f"{len(h.sound)} paquets de {len(h.sound[0]) - 8 if h.sound else 0} octets, amplitude {top}, {hz:.0f} Hz")
-gaps = [struct.unpack("<Q", b[:8])[0] - struct.unpack("<Q", a[:8])[0] for a, b in zip(h.sound, h.sound[1:])]; check("son : regulier", gaps and max(gaps[5:]) < 40000, f"ecart max {max(gaps[5:], default=0) / 1000:.1f} ms")
+check("son : recu par le Mac", 60 < top < 140 and abs(hz - 440) < 8, f"{len(h.sound)} paquets de {len(h.sound[-1]) - 4 if h.sound else 0} octets, amplitude {top}, {hz:.0f} Hz")
+gaps = [struct.unpack("<I", b[:4])[0] - struct.unpack("<I", a[:4])[0] for a, b in zip(h.sound, h.sound[1:])]; check("son : regulier", gaps and set(gaps) == {1}, f"numeros : {set(gaps)}")
 check("son : plus sur le PC", linked(player) == [f"tuxlight-{h.p.pid}"], linked(player)); check("son : sortie du PC inchangee", default() == before, default())
 h.send("S", 0, b"\0"); h.wait(lambda: linked(player) == [before], 3); check("son : rendu au PC", linked(player) == [before], linked(player))
 n = len(h.sound); time.sleep(.3); check("son : plus rien au Mac", len(h.sound) == n)

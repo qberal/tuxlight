@@ -1,6 +1,6 @@
 import AVFoundation
 
-// MARK: - Sound in small packets of 10 ms, over UDP (see linux/src/opus.rs)
+// MARK: - Sound in small packets of 10 ms (see linux/src/opus.rs)
 
 private func opus(_ channels: UInt32) -> AVAudioFormat? {
     var d = AudioStreamBasicDescription(mSampleRate: 48000, mFormatID: kAudioFormatOpus, mFormatFlags: 0, mBytesPerPacket: 0, mFramesPerPacket: 480, mBytesPerFrame: 0, mChannelsPerFrame: channels, mBitsPerChannel: 0, mReserved: 0)
