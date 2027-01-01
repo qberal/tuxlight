@@ -12,9 +12,9 @@ h, g = Host(), Host(); h.wait(lambda: h.hello and g.hello)   # the PC sides of t
 def film(host, sid, i): w = host.wait(lambda: next((w for w in host.windows if w["title"] == f"Curseur {i}"), None), 8); host.send("O", sid, struct.pack("<Q", w["id"])); host.wait(lambda: host.frames.get(sid))
 over = lambda sid, x=200, host=h: host.send("M", sid, struct.pack("<ff", x, 200))
 def films(n, m):
-    """The captures of the first one, and of both: one for each window, and that of the cursor (pw-dump adds a second list when something changes meanwhile)."""
+    """The captures of the first one, and of both: one for each window, and that of the cursor (pw-dump prints more lists when something changes or goes meanwhile, before or after)."""
     def count():
-        d = json.JSONDecoder().raw_decode(subprocess.run(["pw-dump"], capture_output=True, text=True).stdout.strip())[0]; of = {o["id"]: o["info"]["props"].get("application.process.id") for o in d if o["type"].endswith(":Client")}
+        all = {}; [all.update((o["id"], o) for o in l) for l in json.loads("[" + subprocess.run(["pw-dump"], capture_output=True, text=True).stdout.replace("\n]\n[", "\n],\n[") + "]")]; d = [o for o in all.values() if o.get("info")]; of = {o["id"]: o["info"]["props"].get("application.process.id") for o in d if o["type"].endswith(":Client")}
         mine = [of.get(o["info"]["props"].get("client.id")) for o in d if o["type"].endswith(":Node")]; return mine.count(h.p.pid), mine.count(h.p.pid) + mine.count(g.p.pid)
     time.sleep(.8); return h.wait(lambda: count() == (n, m), 3), count()
 def tells(name, sid, i, cursor, host=h): do(i, cursor); ok = host.wait(lambda: host.cursor.get(sid) == cursor, 1.5); check(name, bool(ok), host.cursor.get(sid))
