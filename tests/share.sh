@@ -33,12 +33,13 @@ mkdir $M/mac; cp mac/*.swift $M/mac/; cp -R linux/src tests $M/; ok "arbre copie
 sqlite3 $M/base.db "create table t(a); begin; insert into t select value from generate_series(1,20000); commit; select sum(a) from t;" > $D/out.sql 2>&1; ok "sqlite (verrous)" "$(cat $D/out.sql)$(pc 'stat -c %s base.db >/dev/null && echo la')" "200010000la"; rm -f $D/out.sql
 head -c 60000000 /dev/urandom > $D/gros; A=$(md5 -q $D/gros); T0=$(perl -MTime::HiRes=time -e 'print time'); cp $D/gros $M/gros; T1=$(perl -MTime::HiRes=time -e 'print time'); ok "60 Mo vers le PC" "$(pc 'md5sum gros | cut -d" " -f1')" $A
 pc 'mv gros gros2'; sleep 2.2; T2=$(perl -MTime::HiRes=time -e 'print time'); B=$(md5 -q $M/gros2); T3=$(perl -MTime::HiRes=time -e 'print time'); ok "60 Mo vers le Mac" $B $A; perl -e "printf '      %.0f Mo/s vers le PC, %.0f Mo/s vers le Mac\n', 60/($T1-$T0), 60/($T3-$T2)"; rm $D/gros
-# a full disk, in the middle of a copy: a small one is needed there, so sudo without a password
-if pc 'mkdir petit && sudo -n mount -t tmpfs -o size=2m,mode=777 tl-share petit' 2>/dev/null; then
+# a full disk, in the middle of a copy: a small one is needed there, so sudo without a password. Only with FULL=1: macOS 27 was seen to hang in close()
+# for good after a write was refused, once in hundreds of copies; only a restart of the Mac ends that
+if [ -z "${FULL:-}" ]; then echo "      disque plein : pas essaye, seulement avec FULL=1"; elif pc 'mkdir petit && sudo -n mount -t tmpfs -o size=2m,mode=777 tl-share petit' 2>/dev/null; then
   head -c 4000000 /dev/urandom > $D/gros; sleep 2.2; cp $D/gros $M/petit/f 2>/dev/null; ok "disque plein : cp le dit" $? 1; rm -f $M/petit/f
   python3 -c 'import shutil, sys; shutil.copyfile(*sys.argv[1:])' $D/gros $M/petit/f 2>/dev/null; ok "disque plein : une copie de programme le dit" $? 1; rm -f $M/petit/f
   (cd $D; COPYFILE_DISABLE=1 tar cf - gros) | tar xf - -C $M/petit 2>/dev/null; ok "disque plein : tar le dit" $? 1; rm -f $M/petit/gros
   head -c 1900000 $D/gros > $D/out.sql; cp $D/out.sql $M/petit/f; ok "  ce qui tient passe" "$?$(pc 'md5sum petit/f | cut -d" " -f1')" "0$(md5 -q $D/out.sql)"; rm -f $D/gros $D/out.sql; pc 'sudo -n umount petit'
-else echo "      disque plein : pas essaye, sudo demande un mot de passe"; fi; pc 'rmdir petit'
+else echo "      disque plein : pas essaye, sudo demande un mot de passe"; fi; [ -z "${FULL:-}" ] || pc 'rmdir petit'
 echo un > $M/vu; pc 'echo deux > vu; echo n > nouveau'; for i in $(seq 40); do [ "$(cat $M/vu)" = deux ] && [ -e $M/nouveau ] && break; sleep .1; done; echo "      changement du PC vu en $((i*100)) ms"; ok "changement du PC vu" "$(cat $M/vu)" deux
 exit $F

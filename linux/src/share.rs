@@ -153,22 +153,22 @@ fn apply(p: &Path, s: &Set) -> Answer {
 /// What the disk refused of a file, because it is full for instance. macOS tells a program that closes the file, unless the program sets its
 /// size or its date first, as every copy does, the Finder's too: that was accepted, and a file with a hole looked like a good copy. So that
 /// is refused as well, for as long as the Mac may be waiting for an answer.
-struct Hole { from: u64, to: u64, why: Code, when: Instant }
+struct Hole { parts: Vec<(u64, u64)>, why: Code, when: Instant }
 static HOLES: Mutex<BTreeMap<u64, Hole>> = Mutex::new(BTreeMap::new());
 const WAITS: Duration = Duration::from_secs(20);
 
 fn wrote(id: u64, from: u64, to: u64, r: Answer) {
     let mut all = HOLES.lock().unwrap_or_else(|e| e.into_inner());
-    match (r, all.get_mut(&id)) {
-        (Err(why), h) => { let (from, to) = h.map_or((from, to), |h| (from.min(h.from), to.max(h.to))); all.retain(|_, h| h.when.elapsed() < WAITS); all.insert(id, Hole { from, to, why, when: Instant::now() }); }
-        (Ok(()), Some(h)) if from <= h.from && h.from < to => { h.from = to; if to >= h.to { all.remove(&id); } } // written after all
-        _ => {}
-    }
+    if r.is_err() { all.retain(|_, h| h.when.elapsed() < WAITS); all.entry(id).or_insert(Hole { parts: vec![], why: 0, when: Instant::now() }); }
+    let Some(h) = all.get_mut(&id) else { return };
+    h.parts = h.parts.iter().flat_map(|&(a, b)| [(a, b.min(from)), (a.max(to), b)]).filter(|(a, b)| a < b).collect(); // written after all, in any order
+    if let Err(why) = r { h.parts.push((from, to)); (h.why, h.when) = (why, Instant::now()); }
+    if h.parts.is_empty() { all.remove(&id); }
 }
 fn whole(id: u64, s: &Set) -> Answer {
     let mut all = HOLES.lock().unwrap_or_else(|e| e.into_inner());
     match all.get(&id) {
-        Some(h) if s.size.is_some_and(|n| n <= h.from) => { all.remove(&id); Ok(()) } // without the missing part, or from the start again
+        Some(h) if s.size.is_some_and(|n| h.parts.iter().all(|p| n <= p.0)) => { all.remove(&id); Ok(()) } // without the missing part, or from the start again
         Some(h) if h.when.elapsed() < WAITS => Err(h.why),
         _ => Ok(()),
     }
@@ -200,6 +200,9 @@ mod holes {
         assert_eq!((size(other, 1 << 20), date(other)), (0, 0)); // a hole that was asked for, in another file
         assert_eq!((write(film, 4), size(film, 12)), (0, ISDIR)); // the second one is still missing
         assert_eq!((write(film, 8), size(film, 12), date(film), long()), (0, 0, 0, 12));
+        assert_eq!((refused(4), refused(8), write(film, 8), date(film), write(film, 4), date(film)), (ISDIR, ISDIR, 0, ISDIR, 0, 0)); // in another order
+        let rights = |id: u64, m: u32| { let mut o = Out::default(); o.bytes(&id.to_be_bytes()); for v in [1, m, 0, 0, 0, 0, 0] { o.u32(v); } call(2, o) };
+        assert_eq!((refused(4), rights(film, 0o600), fs::metadata(root.join("film")).unwrap().mode() & 0o777), (ISDIR, ISDIR, 0o600)); // said, and done
         assert_eq!((refused(4), size(film, 0), size(film, 12), long()), (ISDIR, 0, 0, 12)); // from the start again
         assert_eq!((refused(4), date(film)), (ISDIR, ISDIR));
         HOLES.lock().unwrap().get_mut(&film).unwrap().when -= WAITS;
@@ -280,7 +283,8 @@ impl Share {
                 let id = i.handle()?;
                 *tail = Tail::Changed(id);
                 let (s, was) = (set(i)?, self.before(id));
-                whole(id, &s)?;
+                // The rights all the same: `mv` makes a file nobody may read, sets them last, and takes the error for a warning.
+                if let Err(e) = whole(id, &s) { if s.mode.is_some() { let _ = self.set(id, &Set { mode: s.mode, ..Default::default() }); } return Err(e); }
                 self.set(id, &s)?;
                 self.changed(o, id, was, who);
                 Ok(())
