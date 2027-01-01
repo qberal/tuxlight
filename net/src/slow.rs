@@ -71,7 +71,9 @@ impl Slow {
         let n = if queue.is_some() { (self.speed * 10e3).clamp(2048., 262144.) } else { self.left.max(32768.) } as usize;
         let n = n.min(wish);
         let least = self.speed * LEAST;
-        if self.left <= 0. && (blind || self.got >= least || (now - self.last) as f64 * least < n as f64) {
+        // More helps only if less is on its way than the least needs for a way that long.
+        let enough = self.got >= least || queue.is_some_and(|(all, way, _)| self.away > least * (way + all) * 1500. + 4096.);
+        if self.left <= 0. && (blind || enough || (now - self.last) as f64 * least < n as f64) {
             if now - self.last < SECOND * if self.speed == 0. { 2 } else { 20 } { return 0; }
             self.until = now + 60 * SECOND;   // nobody can tell any more, or the connection is dead
         }
@@ -89,8 +91,9 @@ impl Slow {
         let (when, what, put) = self.seen[0];   // long ago if nobody could tell
         (self.put, self.got) = ((self.sent - put) as f64 / (now - when) as f64, arrived.saturating_sub(what) as f64 / (now - when) as f64);
         if !gives {
-            if (self.got > self.speed * 1.25 || self.got == 0.) && now - self.began < 5 * SECOND { self.found = self.found.max(now + SECOND / 2); }
-            self.speed = self.got.max(self.speed * 0.9);
+            let young = now - self.began < 5 * SECOND;
+            if young && (self.got > self.speed * 1.25 || self.got == 0.) { self.found = self.found.max(now + SECOND / 2); }
+            self.speed = self.got.max(self.speed * if young { 1. } else { 0.9 });
         }
         // Somebody else's queue delays what arrives; a line that has become slower takes less and less of it.
         if !gives || self.got > self.speed * LEAST || self.put <= self.got * 1.03 { self.poor = now; }
