@@ -2,8 +2,9 @@
 //!
 //! A copy fills the queue of the router, and the keys stand in it. Who sends one asks here before each piece, and says what has not arrived yet.
 //! While somebody works behind a queue (the Mac says so each second) no more is on its way than the line takes in one round trip. Otherwise what
-//! the line takes in a second: TCP never needs more, and a queue seen later is gone as soon. Never slower than 0.6 of the speed it had,
-//! whatever is said about the queue; and now and then it tries more, for that speed may be wrong, and the queue somebody else's.
+//! the line takes in a second: TCP never needs more, and a queue seen later is gone as soon. It asks for 0.6 of the speed it had at
+//! least; and now and then it tries more, for that speed may be wrong, and the queue somebody else's. If it gets less than 0.4 of that speed while
+//! the queue stays (somebody else takes what it leaves), it is a copy like any other for ten seconds, and looks again.
 
 use crate::Us;
 use std::collections::VecDeque;
@@ -29,6 +30,12 @@ pub struct Slow {
     put: f64,
     got: f64,
     speed: f64,
+    /// The speed before it gave way, when it last did, and for how long it got nothing where 0.4 of that is due (us).
+    knew: f64,
+    held: Us,
+    owed: f64,
+    /// ms that wait and are ours, as last told.
+    late: f64,
     /// Since when less than the least arrives, and less than is sent.
     poor: Us,
     /// Not arrived yet, as last told; what may still leave before it is told again; when something left; when it was told.
@@ -36,14 +43,20 @@ pub struct Slow {
     left: f64,
     last: Us,
     told: Us,
-    /// Bytes on their way while it gives way. 0: it does not.
+    /// Bytes on their way while it gives way. 0: it does not. Since when it does.
     room: f64,
+    gave: Us,
     heard: Us,
     /// How often the queue was said since more was tried last; while it is tried, what arrived, what was on its way and what waited before.
     since: u32,
     before: (f64, f64, f64),
+    tried: Us,
+    /// The most that waited in the last reports before that.
+    most: f64,
     /// What waits without us (somebody else's download, a radio that trembles), for how long we believe it.
     calm: (f64, Us),
+    /// And how many ms our bytes were on their way then.
+    takes: f64,
     /// No giving way until then.
     until: Us,
 }
@@ -62,8 +75,8 @@ impl Slow {
         let queue = queue.filter(|_| now >= self.until.max(self.found));
         if let Some(a) = away { (self.away, self.told) = (a as f64, now); self.look(now, queue.is_some() && self.speed > 0., blind); }
         let limit = match queue {
-            None if near || blind => { self.room = 0.; f64::INFINITY }
-            None => { self.room = 0.; (self.speed * SECOND as f64).max(128e3) }
+            None if near || blind => { (self.room, self.gave) = (0., now); f64::INFINITY }
+            None => { (self.room, self.gave) = (0., now); (self.speed * SECOND as f64).max(128e3) * if now < self.until { 4. } else { 1. } }   // next to somebody else's it takes long to arrive
             Some(_) if self.speed == 0. => 0.,   // its socket was full all the time: once it is not, we know
             Some(q) => { self.steer(now, q); self.room.max(3000.) }
         };
@@ -71,8 +84,9 @@ impl Slow {
         let n = if queue.is_some() { (self.speed * 10e3).clamp(2048., 262144.) } else { self.left.max(32768.) } as usize;
         let n = n.min(wish);
         let least = self.speed * LEAST;
-        // More helps only if less is on its way than the least needs for a way that long.
-        let enough = self.got >= least || queue.is_some_and(|(all, way, _)| self.away > least * (way + all) * 1500. + 4096.);
+        // More helps only if less is on its way than the least needs for a way that long. That is believed until what left before has gone: a round trip
+        // does not tell how long our bytes take next to somebody else's.
+        let enough = self.got >= least || now - self.gave < 3 * SECOND && queue.is_some_and(|(all, way, _)| self.away > least * (way + all) * 1500. + 4096.);
         if self.left <= 0. && (blind || enough || (now - self.last) as f64 * least < n as f64) {
             if now - self.last < SECOND * if self.speed == 0. { 2 } else { 20 } { return 0; }
             self.until = now + 60 * SECOND;   // nobody can tell any more, or the connection is dead
@@ -85,7 +99,7 @@ impl Slow {
 
     fn look(&mut self, now: Us, gives: bool, blind: bool) {
         if now - self.seen[self.seen.len() - 1].0 < if now - self.began < SECOND { 100_000 } else { 250_000 } { return; }
-        let arrived = self.sent.saturating_sub(self.away as u64);
+        let (arrived, before) = (self.sent.saturating_sub(self.away as u64), self.seen[self.seen.len() - 1].0);
         self.seen.push_back((now, arrived, self.sent));
         while self.seen.len() > 2 && now - self.seen[1].0 >= SECOND { self.seen.pop_front(); }
         let (when, what, put) = self.seen[0];   // long ago if nobody could tell
@@ -93,32 +107,45 @@ impl Slow {
         if !gives {
             let young = now - self.began < 5 * SECOND;
             if young && (self.got > self.speed * 1.25 || self.got == 0.) { self.found = self.found.max(now + SECOND / 2); }
-            self.speed = self.got.max(self.speed * if young { 1. } else { 0.9 });
+            // What it takes now is the line's only once it has been like any other for a while.
+            self.speed = self.got.max(self.speed * if young || now - self.held < 2 * SECOND { 1. } else { 0.9 });
         }
         // Somebody else's queue delays what arrives; a line that has become slower takes less and less of it.
         if !gives || self.got > self.speed * LEAST || self.put <= self.got * 1.03 { self.poor = now; }
         if gives { self.speed = self.got.max(self.speed * if blind { 0.5 } else if now - self.poor > SECOND * 3 / 2 { 0.9 } else { 1. }); }   // blind: there was always enough to send
+        // It gets 0.4 of the speed before, or the queue goes, or it is a copy like any other for a while.
+        if gives { self.held = now; }
+        if now < self.until || now - self.began < 5 * SECOND { (self.knew, self.owed) = (self.speed, 0.); return; }
+        if !gives || self.late > 40. + 6. / self.got.max(0.01) { self.owed = (self.owed + (0.4 - self.got / self.knew) * (now - before) as f64).max(0.); }
+        if self.owed > 4e6 { self.until = now + 10 * SECOND; }
     }
 
     /// Once for each time the queue was said.
     fn steer(&mut self, now: Us, (all, way, at): Queue) {
         if at == self.heard && self.room > 0. { return; }
         self.heard = at;
-        self.calm.0 = if now < self.calm.1 { self.calm.0.min(all) } else { 0. };
-        let (late, fits) = (all - self.calm.0, self.speed * (way + self.calm.0) * 1000.);
+        (self.calm.0, self.takes) = if now < self.calm.1 { (self.calm.0.min(all), self.takes) } else { (0., 0.) };
+        self.late = all - self.calm.0;
+        let (late, fits) = (self.late, self.speed * (way + self.calm.0).max(self.takes) * 1000.);
         if self.room == 0. { self.room = fits; return; }
         // Each five seconds one with more. Arrives more of it, then the line was not full: the speed was that of a slow disk, or what waits is not ours.
         self.since += 1;
+        if self.before.0 == 0. { self.most = if self.since < 3 { all } else { self.most.max(all) }; }
         let (got, room, waited) = self.before;
-        if got > 0. && self.got > got * 1.2 && all < waited + 15. { (self.calm, self.before.0) = ((waited, now + 60 * SECOND), self.got); self.room += self.room.min(self.got * 300e3); return; }
+        if got > 0. && ((now - self.tried) as f64) < (way + all) * 1000. + 0.8e6 { return; }   // it has not arrived yet
+        if got > 0. && self.got > got * 1.2 && all < self.most * 1.2 + 15. {
+            (self.calm, self.takes) = ((waited, now + 60 * SECOND), self.away / self.got / 1000.);
+            (self.before, self.tried) = ((self.got, self.room, waited), now); self.room += self.room.min(self.got * 300e3); return;
+        }
         if got > 0. { (self.room, self.before.0, self.since) = (room, 0., 0); }
         if self.since >= 5 && self.got > 0. && self.put > self.got * 0.9 {   // less is sent: what left before is still on its way
-            self.before = (self.got, self.room, all);
-            let there = self.got * (way + all) * 1000.;
-            self.room = self.room.max(there) + (there / 2.).min(self.got * 300e3);
+            (self.before, self.tried) = ((self.got, self.room, all), now);
+            let there = (self.got * (way + all) * 1000.).max(self.away);
+            self.room = self.room.max(there) + (there / 2.).min(self.got * (300. + all * 0.35) * 1000.);
             return;
         }
-        self.room = (self.room * if late > 40. { 0.8 } else if late < 20. { 1.25 } else { 1. }).clamp(fits * LEAST, fits * 3.);
+        let rough = self.calm.0 * 0.2;   // a long queue is never the same twice
+        self.room = (self.room * if late > 40. + rough { 0.8 } else if late < 20. + rough { 1.25 } else { 1. }).clamp(fits * LEAST, fits * 3.);
     }
 }
 
@@ -140,10 +167,11 @@ mod tests {
 
     /// A line that does not exist: Mbit/s, ms there and back, bytes the router keeps, ms a radio adds now and then; from `after` s on, that many times as fast, and first
     /// nothing at all for `gap` s; `others`: ms that everything waits without us; `little`: for so many s no more than 20 KB each 50 ms
-    /// are wanted; `video`: our own pictures take that part of the line, and less when they wait.
+    /// are wanted; `video`: our own pictures take that part of the line, and less when they wait; `other`: somebody else copies too, as today, with that many bytes on
+    /// their way at most, `pieces`: and each so many bytes only when the ones before have arrived, as macOS reads the mounted folder.
     #[derive(Clone, Copy, Debug)]
-    struct Line { mbit: f64, way: f64, room: f64, jitter: f64, after: f64, times: f64, gap: f64, others: f64, little: f64, video: f64 }
-    const fn line(mbit: f64, way: f64, room: f64) -> Line { Line { mbit, way, room, jitter: 0., after: 1e9, times: 1., gap: 0., others: 0., little: 0., video: 0. } }
+    struct Line { mbit: f64, way: f64, room: f64, jitter: f64, after: f64, times: f64, gap: f64, others: f64, little: f64, video: f64, other: f64, pieces: bool }
+    const fn line(mbit: f64, way: f64, room: f64) -> Line { Line { mbit, way, room, jitter: 0., after: 1e9, times: 1., gap: 0., others: 0., little: 0., video: 0., other: 0., pieces: false } }
 
     /// What is said about the queue.
     #[derive(Clone, Copy, PartialEq, Debug)]
@@ -154,6 +182,7 @@ mod tests {
         let (mut s, mut left, mut kept, mut socket, mut full, mut queue, mut window) = (Slow::default(), bytes, 0f64, 0f64, 131e3, 0f64, 14e3);
         let (mut back, mut waits, mut late, mut heard) = (VecDeque::<(u64, f64)>::new(), vec![], VecDeque::from([0f64; 4]), None);
         let (mut flying, mut lost, mut want, mut video, mut takes) = (0f64, 0u64, f64::MAX, 0f64, l.video);
+        let (mut their, mut their_window, mut their_back, mut on_way, mut piece, mut their_loss) = (0f64, 14e3, VecDeque::<(u64, f64)>::new(), 0f64, l.other, 0u64);
         for ms in 1..4_000_000u64 {
             let (now, t) = (ms * 1000, ms as f64 / 1000. - l.after);
             let rate = l.mbit * 125. * if t < 0. { 1. } else if t < l.gap { 1e-3 } else { l.times };
@@ -171,14 +200,22 @@ mod tests {
             let go = kept.min((full - socket - flying).max(0.)); kept -= go; socket += go;
             if kept > 0. && window > full * 0.8 && full < 4e6 { full *= 1.1; }
             let go = socket.min((window - flying).max(0.)); socket -= go; flying += go; queue += go;
+            while let Some(b) = their_back.front().filter(|b| b.0 <= ms).copied() { their_back.pop_front(); on_way -= b.1; their_window = (their_window + if their_loss == 0 { b.1 } else { b.1 * 1448. * 8. / their_window }).min(l.other.max(14e3)); }
+            if !l.pieces || piece < 1. && on_way < 1. { piece = l.other; }
+            let go = piece.min((their_window - on_way).max(0.)); piece -= go; on_way += go; their += go;
             video += takes * rate;
-            if ms % 100 == 0 { takes = if (queue + video) / rate > 50. { takes * 0.85 } else { (takes * 1.05).min(l.video) }; }
-            video = video.min((l.room - queue).max(0.));
-            if queue > l.room { let over = queue - l.room; queue = l.room; flying -= over; socket += over; if ms > lost { window *= 0.7; lost = ms + l.way as u64 + (l.room / rate) as u64; } }
-            let all = queue + video;
+            if ms % 100 == 0 { takes = if (queue + video + their) / rate > 50. { takes * 0.85 } else { (takes * 1.05).min(l.video) }; }
+            video = video.min((l.room - queue - their).max(0.));
+            if queue + their > l.room {
+                let (over, ours, soon) = (queue + their - l.room, queue / (queue + their), ms + l.way as u64 + (l.room / rate) as u64);
+                queue -= over * ours; flying -= over * ours; socket += over * ours; if ms > lost && over * ours > 0. { window *= 0.7; lost = soon; }
+                their -= over * (1. - ours); on_way -= over * (1. - ours); piece += over * (1. - ours); if ms > their_loss && ours < 1. { their_window *= 0.7; their_loss = soon; }
+            }
+            let all = queue + video + their;
             let part = (rate / all.max(1.)).min(1.);
-            let out = queue * part; queue -= out; video -= video * part;
+            let (out, gone) = (queue * part, their * part); queue -= out; their -= gone; video -= video * part;
             if out > 0. { back.push_back((ms + (l.way + l.others) as u64, out)); }
+            if gone > 0. { their_back.push_back((ms + (l.way + l.others) as u64, gone)); }
             waits.push(all * (1. - part) / rate);
             if ms % 250 == 0 { late.pop_front(); late.push_back(all * (1. - part) / rate + dice.roll() * l.jitter); }
             if ms % 1000 == 0 { let w = l.others + late.iter().copied().fold(f64::MAX, f64::min); heard = match said {
@@ -227,6 +264,18 @@ mod tests {
             assert!(is < was * 2., "{name}: {was} -> {is}");
         } }
     }
+    /// Somebody else copies over the same line, and takes what we leave: that helps no key, and the copy still has to get its part.
+    #[test]
+    fn next_to_another() {
+        for (name, l, bytes) in LINES { for (other, pieces) in [(4e6, false), (1e6, true)] {
+            let l = Line { other, pieces, ..l };
+            let (was, old) = copy(l, bytes, false, Said::True, &mut Dice(7));
+            let (is, new) = copy(l, bytes, true, Said::True, &mut Dice(7));
+            let (old, new) = (middle(&old[6000..]), middle(&new[6000..]));
+            println!("{name:10} next to {}: a key waits {old:4.0} -> {new:3.0} ms, the copy {was:3.0} -> {is:3.0} s", if pieces { "the folder" } else { "a download" });
+            assert!(is < was * 1.6, "{name}: {was} -> {is}");
+        } }
+    }
     /// A queue that is not ours: the copy does not wait for it to go.
     #[test]
     fn queue_of_others() {
@@ -240,7 +289,7 @@ mod tests {
         } }
     }
     /// Any line, and anything said about it: a copy takes 2.5 times as long at most, 4.5 times if that is nonsense, and ten seconds. Of 100,000 (RUNS, SEED)
-    /// seven took longer, 4.3 times at most, five of them next to pictures that wanted most of the line all the time: the others push those away.
+    /// seventeen took longer, all next to somebody else's copy: three with the truth said (3.9 times), fourteen with nonsense (9.8 times at most).
     #[test]
     fn never_much_slower() {
         let (n, seed) = (std::env::var("RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(150u64), std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1u64));
@@ -248,13 +297,15 @@ mod tests {
         for i in seed..seed + n {
             let d = &mut Dice(i * 7919 + 1); for _ in 0..9 { d.roll(); }
             let mbit = 0.3 * 1000f64.powf(d.roll());
-            let l = Line { mbit, way: 1. * 300f64.powf(d.roll()), room: mbit * 125. * (20. + 1500. * d.roll()), jitter: 100. * d.roll() * (d.roll() > 0.5) as u32 as f64, after: 1. + 20. * d.roll(), times: 10f64.powf(2. * d.roll() - 1.), gap: 0., others: 0., little: 0., video: 0. };
+            let l = Line { mbit, way: 1. * 300f64.powf(d.roll()), room: mbit * 125. * (20. + 1500. * d.roll()), jitter: 100. * d.roll() * (d.roll() > 0.5) as u32 as f64, after: 1. + 20. * d.roll(), times: 10f64.powf(2. * d.roll() - 1.), gap: 0., others: 0., little: 0., video: 0., other: 0., pieces: false };
             let l = Line { gap: if d.roll() < 0.3 { 6. * d.roll() } else { 0. }, others: if d.roll() < 0.3 { 300. * d.roll() } else { 0. }, ..l };
             let (bytes, said) = ((mbit * 125e3 * (2. + 40. * d.roll())).floor(), if d.roll() < 0.5 { Said::True } else { Said::Nonsense });
             let l = Line { little: if d.roll() < 0.3 { 12. * d.roll() } else { 0. }, video: if d.roll() < 0.3 { 0.8 * d.roll() } else { 0. }, ..l };
+            let l = Line { other: if d.roll() < 0.3 { 4e6 * d.roll() } else { 0. }, pieces: d.roll() < 0.5, ..l };
             let (was, is) = (copy(l, bytes, false, said, &mut Dice(i)).0, copy(l, bytes, true, said, &mut Dice(i)).0);
-            // Compared with the line at its slowest: what comes later may meet a slower one, and a faster one cannot be seen behind a queue that is not there.
-            let slow = if l.times < 1. { was.max(bytes / (mbit * 125e3 * l.times)) } else { copy(Line { times: 1., ..l }, bytes, false, said, &mut Dice(i)).0 };
+            // Compared with today's copy on the line at its slowest: what comes later may meet a slower one, and a faster one cannot be seen behind a queue
+            // that is not there.
+            let slow = was.max(copy(Line { mbit: mbit * l.times.min(1.), times: 1., ..l }, bytes, false, said, &mut Dice(i)).0);
             let w = &mut worst[(said == Said::True) as usize];
             if slow > 10. && is / slow > w.0 { *w = (is / slow, i); }
             assert!(is < slow * if said == Said::True { 2.5 } else { 4.5 } + 10., "seed {i}: {was:.1} -> {is:.1} s, {l:?} {said:?}");
