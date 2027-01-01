@@ -12,11 +12,26 @@ func option(_ name: String) -> String? {
     guard let i = CommandLine.arguments.firstIndex(of: name), i + 1 < CommandLine.arguments.count else { return nil }
     return CommandLine.arguments[i + 1]
 }
-/// install.sh tells which PC: in the app when it is built there, in the settings otherwise. The small apps have it with them.
-private let known = option("--host") ?? Bundle.main.object(forInfoDictionaryKey: "TuxlightHost") as? String ?? UserDefaults.standard.string(forKey: "host")
+/// A text people read: written in English here, in the other languages in *.lproj.
+func loc(_ s: String.LocalizationValue) -> String { String(localized: s) }
+/// The language of Tuxlight: that of macOS, or the one chosen in its settings or in those of macOS. nil: that of macOS.
+enum Language {
+    static let all = ["en": "English", "fr": "Français"]
+    static var chosen: String? {
+        get { (UserDefaults.standard.persistentDomain(forName: bundleId + channel)?["AppleLanguages"] as? [String])?.first.map { String($0.prefix(2)) } }
+        set { if let newValue { shared.set([newValue], forKey: "AppleLanguages") } else { shared.removeObject(forKey: "AppleLanguages") } }
+    }
+    /// The small apps have no choice of their own. Before any text is read: `object(forInfoDictionaryKey:)` already settles the language, `infoDictionary` does not.
+    static func follow() {
+        guard onlyApp != nil || !channel.isEmpty, let chosen else { return }
+        UserDefaults.standard.setVolatileDomain(UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain).merging(["AppleLanguages": [chosen]]) { a, _ in a }, forName: UserDefaults.argumentDomain)
+    }
+}
+/// The welcome or install.sh says which PC, in the settings. The small apps have it with them.
+private let known = option("--host") ?? Bundle.main.infoDictionary?["TuxlightHost"] as? String ?? shared.string(forKey: "host")
 let host = known ?? "", homeless = known == nil
 /// Set in the small apps made for each program of the PC (see Bundles.swift): show only its windows.
-let onlyApp = option("--app") ?? Bundle.main.object(forInfoDictionaryKey: "TuxlightApp") as? String
+let onlyApp = option("--app") ?? Bundle.main.infoDictionary?["TuxlightApp"] as? String
 let remoteCommand = option("--remote-command") ?? "exec ~/.local/bin/tuxlight host"
 let receiver = option("--receiver") ?? "exec ~/.local/bin/tuxlight receive"
 let sender = option("--sender") ?? "exec ~/.local/bin/tuxlight send"
@@ -24,7 +39,7 @@ let autoOpen = option("--open")
 let statsFile = option("--stats")
 let dumpDir = option("--dump")   // tests: keep every received stream as sid.h265
 let inputFile = option("--input")   // tests: lines appended here are replayed as mouse and keyboard events, see Controller.replay
-let channel = option("--channel").map { "." + $0 } ?? ""   // tests: own settings, small apps and connection, apart from the real ones
+let channel = option("--channel").map { "." + $0 } ?? Bundle.main.infoDictionary?["TuxlightChannel"] as? String ?? ""   // tests: own settings, small apps and connection, apart from the real ones; the small apps keep it
 let quiet = CommandLine.arguments.contains("--quiet")   // tests: never take the focus, accept input anyway
 
 /// What Tuxlight itself does goes to ~/Library/Logs/Tuxlight.log: sizes and names of programs, never contents. The small
@@ -35,7 +50,7 @@ private let journal: FileHandle? = {
     if onlyApp == nil, let n = (try? fm.attributesOfItem(atPath: p))?[.size] as? Int, n > 2 << 20 { try? fm.removeItem(atPath: p) }
     let f = open(p, O_WRONLY | O_APPEND | O_CREAT, 0o600); return f < 0 ? nil : FileHandle(fileDescriptor: f)
 }()
-private let who = onlyApp == nil ? "" : "[\(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "")] "
+private let who = onlyApp == nil ? "" : "[\(Bundle.main.infoDictionary?["CFBundleName"] as? String ?? "")] "
 func log(_ s: String) {
     if let journal { journal.write("\(Date().formatted(.iso8601)) \(who)\(s)\n".data(using: .utf8)!) } else { FileHandle.standardError.write("[mac] \(s)\n".data(using: .utf8)!) }
 }
@@ -80,7 +95,7 @@ struct RemoteWindow: Codable, Equatable {
     /// The title without the name of the app, which is shown next to it.
     var shortTitle: String {
         var t = title.replacingOccurrences(of: "\u{200b}", with: "").trimmingCharacters(in: .whitespaces)
-        for end in [app, "Profil \\d+"] { if let r = t.range(of: "\\s+[-–—|]\\s+\(end == app ? NSRegularExpression.escapedPattern(for: app) : end)$", options: [.regularExpression, .caseInsensitive]) { t.removeSubrange(r) } }
+        for end in [app, "Profile? \\d+"] { if let r = t.range(of: "\\s+[-–—|]\\s+\(end == app ? NSRegularExpression.escapedPattern(for: app) : end)$", options: [.regularExpression, .caseInsensitive]) { t.removeSubrange(r) } }
         return t.isEmpty ? app : t
     }
     let id: UInt64, title: String, app: String, appId: String

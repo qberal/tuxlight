@@ -94,8 +94,8 @@ impl Mic {
     fn source(&self) -> Result<(StreamRc, StreamListener<()>), pw::Error> {
         // Above every sound card, so that programs set to "default" take it. TL_MIC_LAST: tests, below all of them.
         let priority = if std::env::var_os("TL_MIC_LAST").is_some() { "1" } else { "3000" };
-        let s = StreamRc::new(self.core.clone(), "Micro du Mac", properties! {
-            *pw::keys::MEDIA_CLASS => "Audio/Source", *pw::keys::NODE_NAME => format!("tuxlight-mic-{}", std::process::id()), *pw::keys::NODE_DESCRIPTION => "Micro du Mac",
+        let s = StreamRc::new(self.core.clone(), crate::apps::say("Mac Microphone", "Micro du Mac"), properties! {
+            *pw::keys::MEDIA_CLASS => "Audio/Source", *pw::keys::NODE_NAME => format!("tuxlight-mic-{}", std::process::id()), *pw::keys::NODE_DESCRIPTION => crate::apps::say("Mac Microphone", "Micro du Mac"),
             *pw::keys::NODE_LATENCY => "480/48000", *pw::keys::NODE_VIRTUAL => "true", "audio.position" => "[ MONO ]", "priority.session" => priority, "node.pause-on-idle" => "true",
         })?;
         let reserve = self.reserve.clone();

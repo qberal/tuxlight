@@ -242,7 +242,7 @@ final class Mirror: RemoteView, NSWindowDelegate {
     }
     /// Nothing goes through for now, or again: the same stream goes on.
     func away(_ on: Bool) { if on { later(1.5) { $0.explain() } } else if live, veil?.look == .away { uncloak() } }
-    func explain() { if !live || !app.isConnected, shown { cloak(frameSize_ == .zero ? .opening : .away, app.trouble ?? "Reconnexion à \(host)…") } }
+    func explain() { if !live || !app.isConnected, shown { cloak(frameSize_ == .zero ? .opening : .away, app.trouble ?? loc("Reconnecting to \(host)…")) } }
     /// Another stream: the connection is back, or the PC's screen has another density. The window keeps its size, the PC follows.
     func revive(_ i: RemoteWindow, _ sid: UInt32, density: CGFloat) {
         releaseButtons(); forget(); self.sid = sid; self.density = density; info = i; live = false; asked = 0; passed = 0; adopting = nil

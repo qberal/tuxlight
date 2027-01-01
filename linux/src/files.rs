@@ -1,4 +1,4 @@
-//! Files between the two machines. Those of the Mac: a tar on stdin, unpacked in Downloads/Depuis le Mac, never over an existing file.
+//! Files between the two machines. Those of the Mac: a tar on stdin, unpacked in Downloads/From the Mac, never over an existing file.
 
 use crate::log;
 use serde_json::{Value as Json, json};
@@ -7,7 +7,10 @@ use unicode_normalization::UnicodeNormalization;
 
 fn folder() -> PathBuf {
     let downloads = Command::new("xdg-user-dir").arg("DOWNLOAD").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|d| !d.is_empty());
-    downloads.map(PathBuf::from).unwrap_or_else(crate::apps::home).join("Depuis le Mac")
+    let to = downloads.map(PathBuf::from).unwrap_or_else(crate::apps::home);
+    // One folder, even if the language changes.
+    let names = ["From the Mac", "Depuis le Mac"].map(|n| to.join(n));
+    names.iter().find(|p| p.is_dir()).cloned().unwrap_or_else(|| to.join(crate::apps::say("From the Mac", "Depuis le Mac")))
 }
 
 /// Where files with these names will be once they are here: apps want to know it while the mouse is still over them.

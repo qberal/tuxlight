@@ -166,7 +166,7 @@ final class NativeMenu: NSObject, NSMenuDelegate {
 
     /// Returns once the menu is closed.
     func run(at screen: NSPoint) {
-        trace("menu shown: \(menu.items.map { $0.isSeparatorItem ? "---" : $0.title + ($0.isEnabled ? "" : " (gris)") + ($0.hasSubmenu ? " >" : "") + ($0.state == .on ? " (coché)" : "") + ($0.keyEquivalent.isEmpty ? "" : " [\($0.keyEquivalent)]") }.joined(separator: " | "))")
+        trace("menu shown: \(menu.items.map { $0.isSeparatorItem ? "---" : $0.title + ($0.isEnabled ? "" : " (grey)") + ($0.hasSubmenu ? " >" : "") + ($0.state == .on ? " (ticked)" : "") + ($0.keyEquivalent.isEmpty ? "" : " [\($0.keyEquivalent)]") }.joined(separator: " | "))")
         menu.popUp(positioning: nil, at: screen, in: nil)
     }
     func cancel() { menu.cancelTrackingWithoutAnimation() }

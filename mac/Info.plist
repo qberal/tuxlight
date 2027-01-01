@@ -3,13 +3,15 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>fr</string>
+	<string>en</string>
 	<key>CFBundleDisplayName</key>
 	<string>Tuxlight</string>
 	<key>CFBundleExecutable</key>
 	<string>Tuxlight</string>
 	<key>CFBundleIconFile</key>
-	<string>icon</string>
+	<string>Tuxlight</string>
+	<key>CFBundleIconName</key>
+	<string>Tuxlight</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.qberal.tuxlight</string>
 	<key>CFBundleName</key>
@@ -17,7 +19,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>1.1</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSApplicationCategoryType</key>
@@ -30,7 +32,7 @@
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
-				<string>Ouvrir sur le PC Linux</string>
+				<string>Open on the Linux PC</string>
 			</dict>
 			<key>NSMessage</key>
 			<string>openThere</string>
@@ -44,9 +46,14 @@
 	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ssh._tcp</string>
+		<string>_workstation._tcp</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Tuxlight se connecte en SSH à ton PC Linux pour afficher ses fenêtres.</string>
+	<string>Tuxlight connects to your Linux PC to show its windows.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Pour que les apps de ton PC Linux (Teams, par exemple) t’entendent. Le micro ne s’ouvre que lorsqu’une d’elles enregistre.</string>
+	<string>So that the apps of your Linux PC (Teams, for instance) can hear you. The microphone is open only while one of them records.</string>
 </dict>
 </plist>

@@ -32,7 +32,7 @@ use tuxlight_net::{core::Event, pace::{Pace, Stamp}, wire::{self, Wire}};
 use std::{
     collections::HashMap,
     io::Write,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::{AtomicBool, Ordering::{Acquire, Release}}, mpsc::Sender},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Release}}, mpsc::Sender},
     time::Duration,
 };
 
@@ -66,6 +66,8 @@ static NET: OnceLock<Arc<Wire>> = OnceLock::new();
 /// Everything goes over UDP.
 static DIRECT: AtomicBool = AtomicBool::new(false);
 static GONE: AtomicBool = AtomicBool::new(false);
+/// When the Mac last said something, whichever way it came. It does so each second.
+static HEARD: AtomicU64 = AtomicU64::new(0);
 fn net() -> Option<&'static Arc<Wire>> { if DIRECT.load(Acquire) { NET.get() } else { None } }
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -167,7 +169,7 @@ pub fn listen(to: Sender<Said>) {
             // SSH may be slow to take what it still has: the network does not wait for it.
             Event::Up => { std::thread::spawn(|| { let _one = lock(&OUT); write(b'y', 0, &[]); DIRECT.store(true, Release); if let Some(a) = NET.get().and_then(|w| w.peer()) { crate::log!("over UDP, {}", if a.ip().is_ipv4() { "IPv4" } else { "IPv6" }); } }); }
             Event::Goodbye => { let _ = out.send((0, 0, vec![])); }
-            Event::Message { kind, sid, body } => { let mut i = lock(&INBOX); if i.open { let _ = out.send((kind, sid, body)); } else { i.held.push((kind, sid, body)); } }
+            Event::Message { kind, sid, body } => { HEARD.store(now_us(), Release); let mut i = lock(&INBOX); if i.open { let _ = out.send((kind, sid, body)); } else { i.held.push((kind, sid, body)); } }
         };
         match Wire::serve(&keys, heard) {
             Ok((w, port)) => {
@@ -179,8 +181,21 @@ pub fn listen(to: Sender<Said>) {
             Err(e) => crate::log!("no UDP: {e}"),
         }
     }
+    // A Mac that vanishes, asleep or on another network, leaves SSH waiting for hours, and the screen of the PC off.
+    HEARD.store(now_us(), Release);
+    let (gone, quiet) = (to.clone(), std::env::var("TL_QUIET").ok().and_then(|v| v.parse().ok()).unwrap_or(180) * 1_000_000);
+    std::thread::spawn(move || {
+        while now_us().saturating_sub(HEARD.load(Acquire)) < quiet { std::thread::sleep(Duration::from_secs(1)); }
+        crate::log!("not a word from the Mac for {} s: it is gone", quiet / 1_000_000);
+        GONE.store(true, Release);
+        let _ = gone.send((0, 0, vec![]));
+        // What still waits to be written to it must not hold the end back.
+        std::thread::sleep(Duration::from_secs(5));
+        std::process::exit(0)
+    });
     std::thread::spawn(move || {
         while let Some((kind, sid, body)) = receive() {
+            HEARD.store(now_us(), Release);
             match kind {
                 b'y' => { let mut i = lock(&INBOX); i.open = true; for m in i.held.drain(..) { let _ = to.send(m); } }
                 b'z' => { let _ = to.send((0, 0, vec![])); }

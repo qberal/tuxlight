@@ -46,10 +46,10 @@ final class Files {
         let p = Process(), i = Pipe(), o = Pipe(); process = p; input = i
         // The path of the PC's socket needs the user's number there, asked first through the connection already open.
         let script = #"""
-        S=$1 H=$2 L=$3 C=$4 R=$5; O=(-o BatchMode=yes -o ConnectTimeout=8); [ -n "$R" ] || R=/run/user/$(ssh "${O[@]}" -o ControlMaster=no -S "$S" "$H" id -u)/tuxlight.files
+        S=$1 H=$2 L=$3 C=$4 R=$5; O=("${@:6}" -o BatchMode=yes -o ConnectTimeout=8); [ -n "$R" ] || R=/run/user/$(ssh "${O[@]}" -o ControlMaster=no -S "$S" "$H" id -u)/tuxlight.files
         exec ssh "${O[@]}" -T -o ControlMaster=no -S none -o ServerAliveInterval=5 -o ServerAliveCountMax=3 -o Compression=no -o ForwardAgent=no -o ExitOnForwardFailure=yes -L "$L:$R" "$H" "$C"
         """#
-        p.executableURL = URL(fileURLWithPath: "/bin/bash"); p.arguments = ["-c", script, "files", Link.socket, host, socket, command, remoteSocket ?? ""]
+        p.executableURL = URL(fileURLWithPath: "/bin/bash"); p.arguments = ["-c", script, "files", Link.socket, host, socket, command, remoteSocket ?? ""] + SSH.base
         let e = Pipe(); p.standardInput = i; p.standardOutput = o; p.standardError = e
         e.fileHandleForReading.readabilityHandler = { h in
             let d = h.availableData

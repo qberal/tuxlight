@@ -15,13 +15,13 @@ final class Desktop: RemoteView, NSWindowDelegate {
         let v = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame, r = NSRect(x: 0, y: 0, width: (v.width * 0.84).rounded(), height: (v.height * 0.86).rounded())
         let w = NSWindow(contentRect: r, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(sid: 0, app: app, window: w, rect: r)
-        w.title = "Bureau de \(host)"; w.contentMinSize = NSSize(width: 800, height: 500); w.backgroundColor = .black
+        w.title = loc("\(host) Desktop"); w.contentMinSize = NSSize(width: 800, height: 500); w.backgroundColor = .black
         w.collectionBehavior = [.managed, .fullScreenPrimary]; w.contentView = self; w.delegate = self
         layer!.backgroundColor = .black
         layer!.addSublayer(veil); veil.backgroundColor = CGColor(gray: 0, alpha: 0.6); veil.actions = RemoteView.still; veil.zPosition = 1
         note.alignment = .center; note.font = .systemFont(ofSize: 17, weight: .medium); note.textColor = .white; note.wantsLayer = true; note.layer?.zPosition = 2; addSubview(note)
         w.center(); if inputFile == nil { w.setFrameAutosaveName("bureau") }
-        say("Connexion à \(host)…")
+        say(loc("Connecting to \(host)…"))
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -65,7 +65,7 @@ final class Desktop: RemoteView, NSWindowDelegate {
     /// The PC could not, or its capture stopped.
     func ended() {
         failures += 1; asked = nil
-        if failures > 3 { return say("\(host) n'arrive pas à montrer son bureau") }
+        if failures > 3 { return say(loc("\(host) cannot show its desktop")) }
         DispatchQueue.main.asyncAfter(deadline: .now() + Double(failures)) { [weak self] in self?.ask() }
     }
     override func arrived(_ image: CVPixelBuffer, _ surface: IOSurfaceRef, _ size: CGSize) {
@@ -99,7 +99,7 @@ final class Desktop: RemoteView, NSWindowDelegate {
     func windowDidResignKey(_ n: Notification) { app.releaseKeys(); lostFocus() }
     /// GNOME has its own bar at the top of the screen: the Mac's must not slide over it.
     func window(_ w: NSWindow, willUseFullScreenPresentationOptions o: NSApplication.PresentationOptions) -> NSApplication.PresentationOptions { [.fullScreen, .hideMenuBar, .hideDock] }
-    func windowDidEnterFullScreen(_ n: Notification) { hint("⌃⌘F pour quitter le plein écran") }
+    func windowDidEnterFullScreen(_ n: Notification) { hint(loc("⌃⌘F to leave full screen")) }
 
     private func hint(_ s: String) {
         let t = NSTextField(labelWithString: s), b = NSVisualEffectView()

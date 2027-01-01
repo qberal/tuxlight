@@ -1,6 +1,6 @@
 [package]
 name = "tuxlight"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "Les fenêtres d'un PC Linux (GNOME Wayland) sur un Mac : côté PC"
 
@@ -13,6 +13,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std", "
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
+memchr = "2"
 regex-lite = "0.1"
 base64 = "0.22"
 resvg = { version = "0.45", default-features = false, features = ["raster-images"] }

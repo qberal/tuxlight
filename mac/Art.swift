@@ -2,36 +2,44 @@ import AppKit
 import ImageIO
 import UniformTypeIdentifiers
 
-// MARK: - Drawings: the penguin, the icons
+// MARK: - Drawings: the mark, the icons of the small apps
 
 enum Art {
-    /// A small penguin, drawn on a 100 x 100 grid. bare: without its outline.
-    static func penguin(in r: NSRect) {
-        NSGraphicsContext.saveGraphicsState(); defer { NSGraphicsContext.restoreGraphicsState() }
-        let t = NSAffineTransform(); t.translateX(by: r.minX, yBy: r.minY); t.scaleX(by: r.width / 100, yBy: r.height / 100); t.concat()
-        func oval(_ x: CGFloat, _ y: CGFloat, _ rx: CGFloat, _ ry: CGFloat, _ c: NSColor, turn: CGFloat = 0) {
-            let p = NSBezierPath(ovalIn: NSRect(x: -rx, y: -ry, width: 2 * rx, height: 2 * ry)), m = NSAffineTransform()
-            m.translateX(by: x, yBy: y); m.rotate(byDegrees: turn); p.transform(using: m as AffineTransform); c.setFill(); p.fill()
-        }
-        let ink = NSColor(srgbRed: 0.09, green: 0.10, blue: 0.13, alpha: 1), orange = NSColor(srgbRed: 1, green: 0.62, blue: 0.10, alpha: 1), white = NSColor.white
-        oval(20, 40, 8, 23, ink, turn: -20); oval(80, 40, 8, 23, ink, turn: 20)   // wings
-        oval(50, 37, 29, 34, ink); oval(50, 76, 21, 21, ink)                      // body, head
-        oval(50, 33, 20, 26, white)
-        oval(34, 6, 16, 7, orange, turn: 8); oval(66, 6, 16, 7, orange, turn: -8) // feet
-        oval(42, 79, 7.5, 9, white); oval(58, 79, 7.5, 9, white)
-        oval(44, 78, 3.4, 4.4, ink); oval(56, 78, 3.4, 4.4, ink)
-        let beak = NSBezierPath(); beak.move(to: NSPoint(x: 38, y: 68)); beak.curve(to: NSPoint(x: 62, y: 68), controlPoint1: NSPoint(x: 45, y: 74), controlPoint2: NSPoint(x: 55, y: 74))
-        beak.curve(to: NSPoint(x: 38, y: 68), controlPoint1: NSPoint(x: 56, y: 57), controlPoint2: NSPoint(x: 44, y: 57)); orange.setFill(); beak.fill()
+    /// The mark of Tuxlight: a black square that is a penguin, its white face and its beak. Same lines as icon/Tuxlight.icon, on a 1024 grid.
+    static let face = path([(512, 520), (482, 400), (422, 300), (298, 300), (98, 300), (96, 472), (96, 644), (96, 820), (60, 860), (60, 1060), (60, 1060), (964, 1060), (964, 1060), (964, 860), (928, 820), (928, 644), (928, 472), (926, 300), (726, 300), (602, 300), (542, 400), (512, 520)])
+    static let beak = path([(512, 520), (600, 520), (682, 575), (682, 617), (682, 663), (573, 750), (512, 750), (451, 750), (342, 663), (342, 617), (342, 575), (424, 520), (512, 520)])
+    private static func path(_ p: [(CGFloat, CGFloat)]) -> NSBezierPath {
+        let q = p.map { NSPoint(x: $0.0, y: 1024 - $0.1) }, b = NSBezierPath(); b.move(to: q[0])
+        for i in stride(from: 1, to: q.count, by: 3) { b.curve(to: q[i + 2], controlPoint1: q[i], controlPoint2: q[i + 1]) }
+        b.close(); return b
     }
+    static let icon = Bundle.main.image(forResource: "Tuxlight") ?? NSApp.applicationIconImage!
+    /// Inside a shape: a disc, a screen, a square.
+    static func mark(_ shape: NSBezierPath, in r: NSRect) {
+        func rgb(_ h: Int) -> NSColor { NSColor(srgbRed: CGFloat(h >> 16) / 255, green: CGFloat(h >> 8 & 255) / 255, blue: CGFloat(h & 255) / 255, alpha: 1) }
+        NSGraphicsContext.saveGraphicsState(); defer { NSGraphicsContext.restoreGraphicsState() }
+        shape.addClip(); NSGradient(starting: rgb(0x30323c), ending: rgb(0x08090c))?.draw(in: r, angle: -90)
+        let t = NSAffineTransform(); t.translateX(by: r.minX, yBy: r.minY); t.scaleX(by: r.width / 1024, yBy: r.height / 1024); t.concat()
+        NSGradient(starting: .white, ending: rgb(0xe9ecf4))?.draw(in: face, angle: -90); NSGradient(starting: rgb(0xffb84a), ending: rgb(0xff6a00))?.draw(in: beak, angle: -90)
+    }
+    /// The same in one colour, for the menu bar.
+    static let glyph: NSImage = {
+        let i = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { r in
+            let b = r.insetBy(dx: 1.5, dy: 1.5), t = NSAffineTransform(); NSColor.black.setFill(); NSBezierPath(roundedRect: b, xRadius: 4, yRadius: 4).fill()
+            t.translateX(by: b.minX, yBy: b.minY); t.scale(by: b.width / 1024); t.concat()
+            NSGraphicsContext.current?.compositingOperation = .destinationOut; face.fill()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver; beak.fill(); return true
+        }
+        i.isTemplate = true; return i
+    }()
 
-    /// "This comes from Linux": the penguin in a yellow disc.
+    /// "This comes from the PC": the mark, round.
     static func badge(in r: NSRect) {
         NSGraphicsContext.saveGraphicsState()
         let s = NSShadow(); s.shadowColor = NSColor.black.withAlphaComponent(0.35); s.shadowBlurRadius = r.width * 0.07; s.shadowOffset = NSSize(width: 0, height: -r.width * 0.025); s.set()
         NSColor.white.setFill(); NSBezierPath(ovalIn: r).fill()
         NSGraphicsContext.restoreGraphicsState()
-        NSGradient(starting: NSColor(srgbRed: 1, green: 0.86, blue: 0.30, alpha: 1), ending: NSColor(srgbRed: 1, green: 0.74, blue: 0.08, alpha: 1))?.draw(in: NSBezierPath(ovalIn: r.insetBy(dx: r.width * 0.045, dy: r.width * 0.045)), angle: -90)
-        penguin(in: r.insetBy(dx: r.width * 0.12, dy: r.width * 0.12))
+        let i = r.insetBy(dx: r.width * 0.045, dy: r.width * 0.045); mark(NSBezierPath(ovalIn: i), in: i)
     }
 
     private static func tile(_ px: CGFloat) -> NSRect { NSRect(x: 100, y: 100, width: 824, height: 824).applying(CGAffineTransform(scaleX: px / 1024, y: px / 1024)) }
@@ -45,35 +53,13 @@ enum Art {
         badge(in: NSRect(x: 984 * k - d, y: 40 * k, width: d, height: d))
     }
 
-    /// The app itself: the penguin looking out of a Mac window.
-    static func app(_ px: CGFloat) {
-        let r = tile(px), k = px / 1024, shape = NSBezierPath(roundedRect: r, xRadius: 186 * k, yRadius: 186 * k)
-        NSGradient(starting: NSColor(srgbRed: 0.36, green: 0.62, blue: 1, alpha: 1), ending: NSColor(srgbRed: 0.16, green: 0.30, blue: 0.86, alpha: 1))?.draw(in: shape, angle: -90)
-        let w = NSRect(x: 210, y: 235, width: 604, height: 540).applying(CGAffineTransform(scaleX: k, y: k)), win = NSBezierPath(roundedRect: w, xRadius: 56 * k, yRadius: 56 * k)
-        NSGraphicsContext.saveGraphicsState()
-        let s = NSShadow(); s.shadowColor = NSColor.black.withAlphaComponent(0.35); s.shadowBlurRadius = 40 * k; s.shadowOffset = NSSize(width: 0, height: -14 * k); s.set()
-        NSColor.white.setFill(); win.fill()
-        NSGraphicsContext.restoreGraphicsState()
-        NSGraphicsContext.saveGraphicsState(); win.addClip()
-        NSColor(srgbRed: 0.90, green: 0.93, blue: 0.98, alpha: 1).setFill(); NSRect(x: w.minX, y: w.maxY - 104 * k, width: w.width, height: 104 * k).fill()
-        for (i, c) in [NSColor(srgbRed: 1, green: 0.37, blue: 0.34, alpha: 1), NSColor(srgbRed: 1, green: 0.74, blue: 0.18, alpha: 1), NSColor(srgbRed: 0.16, green: 0.79, blue: 0.25, alpha: 1)].enumerated() {
-            c.setFill(); NSBezierPath(ovalIn: NSRect(x: w.minX + (44 + CGFloat(i) * 66) * k, y: w.maxY - 74 * k, width: 44 * k, height: 44 * k)).fill()
-        }
-        NSGraphicsContext.restoreGraphicsState()
-        penguin(in: NSRect(x: 322, y: 200, width: 380, height: 440).applying(CGAffineTransform(scaleX: k, y: k)))
-    }
-
-    /// The whole desktop: the penguin on a screen.
+    /// The whole desktop: a screen with the mark on it.
     static func desktop(_ px: CGFloat) {
         let r = tile(px), k = px / 1024
         func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect { NSRect(x: x, y: y, width: w, height: h).applying(CGAffineTransform(scaleX: k, y: k)) }
         NSGradient(starting: NSColor(white: 1, alpha: 1), ending: NSColor(white: 0.88, alpha: 1))?.draw(in: NSBezierPath(roundedRect: r, xRadius: 186 * k, yRadius: 186 * k), angle: -90)
-        let dark = NSColor(srgbRed: 0.13, green: 0.15, blue: 0.20, alpha: 1)
-        dark.setFill(); NSBezierPath(rect: box(452, 230, 120, 110)).fill(); NSBezierPath(roundedRect: box(362, 208, 300, 40), xRadius: 20 * k, yRadius: 20 * k).fill()
-        NSBezierPath(roundedRect: box(190, 312, 644, 454), xRadius: 50 * k, yRadius: 50 * k).fill()
-        let glass = NSBezierPath(roundedRect: box(218, 340, 588, 398), xRadius: 28 * k, yRadius: 28 * k)
-        NSGradient(starting: NSColor(srgbRed: 1, green: 0.62, blue: 0.22, alpha: 1), ending: NSColor(srgbRed: 0.72, green: 0.16, blue: 0.42, alpha: 1))?.draw(in: glass, angle: -60)
-        penguin(in: box(362, 356, 300, 348))
+        NSColor(white: 0.70, alpha: 1).setFill(); NSBezierPath(rect: box(452, 230, 120, 110)).fill(); NSBezierPath(roundedRect: box(362, 208, 300, 36), xRadius: 18 * k, yRadius: 18 * k).fill()
+        let glass = box(190, 312, 644, 454); mark(NSBezierPath(roundedRect: glass, xRadius: 56 * k, yRadius: 56 * k), in: box(190, 217, 644, 644))
     }
 
     static func picture(_ px: Int, _ draw: (CGFloat) -> Void) -> CGImage? {

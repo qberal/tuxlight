@@ -69,8 +69,13 @@ enum Bundles {
         if fm.fileExists(atPath: exe.path) { try fm.removeItem(at: exe) }
         try fm.copyItem(at: Bundle.main.executableURL!, to: exe)
         var info: [String: Any] = ["CFBundleIdentifier": identifier(appId), "CFBundleName": clean, "CFBundleDisplayName": clean, "CFBundleExecutable": "Tuxlight", "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "1.0",
-                                   "CFBundleVersion": version, "LSMinimumSystemVersion": "15.0", "NSHighResolutionCapable": true, "TuxlightApp": appId, "TuxlightHost": host, "CFBundleDevelopmentRegion": "fr", "CFBundleLocalizations": ["fr"],
-                                   "NSLocalNetworkUsageDescription": "Se connecte à ton PC Linux pour afficher ses fenêtres."]
+                                   "CFBundleVersion": version, "LSMinimumSystemVersion": "15.0", "NSHighResolutionCapable": true, "TuxlightApp": appId, "TuxlightHost": host, "CFBundleDevelopmentRegion": "en",
+                                   "NSLocalNetworkUsageDescription": Bundle.main.infoDictionary?["NSLocalNetworkUsageDescription"] ?? ""]
+        if !channel.isEmpty { info["TuxlightChannel"] = channel }
+        for l in Language.all.keys {
+            let to = c.appendingPathComponent("Resources/\(l).lproj"); try? fm.removeItem(at: to)
+            if let from = Bundle.main.url(forResource: l, withExtension: "lproj") { try fm.copyItem(at: from, to: to) }
+        }
         // The original picture is kept, so an update can draw the icon again.
         let png = c.appendingPathComponent("Resources/linux.png")
         try icon?.write(to: png)
@@ -79,7 +84,7 @@ enum Bundles {
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: c.appendingPathComponent("Info.plist"))
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/codesign"); p.arguments = ["--force", "--sign", "-", "--identifier", identifier(appId), a.path]; p.standardError = FileHandle.nullDevice
         try p.run(); p.waitUntilExit()
-        if p.terminationStatus != 0 { throw NSError(domain: appName, code: 2, userInfo: [NSLocalizedDescriptionKey: "codesign a échoué pour \(a.path)"]) }
+        if p.terminationStatus != 0 { throw NSError(domain: appName, code: 2, userInfo: [NSLocalizedDescriptionKey: loc("codesign failed for \(a.path)")]) }
         if aside != nil { try fm.moveItem(at: a, to: place) }
         try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: place.path)   // the Dock looks at the icon again
         log("made \(place.path)")

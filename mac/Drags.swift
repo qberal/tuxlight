@@ -81,7 +81,7 @@ final class Drops {
             guard let v, app.isConnected else { return free() }
             guard let paths else { if held { send(v, 0); free() }; return }
             let all = l.there + paths
-            let end: (Bool) -> Void = { [self] ok in if !ok { app.keepForPaste(paths); u.tell("Copié dans Téléchargements/Depuis le Mac") } else { u.hide() } }
+            let end: (Bool) -> Void = { [self] ok in if !ok { app.keepForPaste(paths); u.tell(loc("Copied to \(URL(fileURLWithPath: paths.first ?? "").deletingLastPathComponent().pathComponents.suffix(2).joined(separator: "/"))")) } else { u.hide() } }
             if held { held = false; landed = end; send(v, 2) { $0.append((try? JSONSerialization.data(withJSONObject: all)) ?? Data()) } }
             else { whenFree { [self] in land(end); begin(v, p, ["paths": all, "moves": true, "lands": true]) } }
         }
@@ -149,10 +149,10 @@ final class Upload {
 
     private func send(_ urls: [URL]) {
         guard !stopped else { return end(nil) }
-        what = urls.count == 1 ? "« \(urls[0].lastPathComponent) »" : "\(urls.count) fichiers"
+        what = urls.count == 1 ? loc("“\(urls[0].lastPathComponent)”") : loc("\(urls.count) files")
         queue.async { [self] in
             let size = urls.reduce(0) { $0 + Upload.size($1) }, ssh = Process(), into = Pipe(), out = Pipe()
-            ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); ssh.arguments = ["-o", "BatchMode=yes", "-o", "ControlMaster=no"] + (FileManager.default.fileExists(atPath: Link.socket) ? ["-S", Link.socket] : []) + [host, receiver]
+            ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); ssh.arguments = SSH.base + ["-o", "BatchMode=yes", "-o", "ControlMaster=no"] + (FileManager.default.fileExists(atPath: Link.socket) ? ["-S", Link.socket] : []) + [host, receiver]
             ssh.standardInput = into; ssh.standardOutput = out
             _ = fcntl(into.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             do { try ssh.run() } catch { log("files: \(error)"); return end(nil) }
@@ -178,7 +178,7 @@ final class Upload {
         DispatchQueue.main.async { [self] in
             running = false; part = nil; if let scratch { try? FileManager.default.removeItem(at: scratch) }
             let f = done; done = nil
-            if paths == nil { if stopped { hide() } else { NSSound.beep(); if pill == nil { show() }; tell("La copie vers \(host) a échoué") } }
+            if paths == nil { if stopped { hide() } else { NSSound.beep(); if pill == nil { show() }; tell(loc("The copy to \(host) failed")) } }
             f?(paths)
         }
     }
@@ -187,7 +187,7 @@ final class Upload {
     func show() { guard pill == nil, let view else { return }; pill = Pill(in: view) { [weak self] in self?.cancel() }; tick() }
     private func tick() {
         guard let pill, running else { return }
-        pill.say("Envoi de \(what)", total > 0 ? min(Double(sent) / Double(total), 1) : 0)
+        pill.say(loc("Sending \(what)"), total > 0 ? min(Double(sent) / Double(total), 1) : 0)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.tick() }
     }
     func hide() { pill?.leave(); pill = nil }
@@ -267,7 +267,7 @@ private final class Pill: NSVisualEffectView {
         material = .hudWindow; state = .active; wantsLayer = true; layer?.zPosition = 6; layer?.cornerRadius = 12; layer?.masksToBounds = true
         label.font = .systemFont(ofSize: 12, weight: .medium); label.lineBreakMode = .byTruncatingMiddle
         bar.style = .bar; bar.isIndeterminate = false; bar.controlSize = .small; bar.maxValue = 1
-        cross.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Arrêter l'envoi"); cross.isBordered = false; cross.imagePosition = .imageOnly; cross.contentTintColor = .secondaryLabelColor; cross.target = self; cross.action = #selector(stop)
+        cross.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: loc("Stop sending")); cross.isBordered = false; cross.imagePosition = .imageOnly; cross.contentTintColor = .secondaryLabelColor; cross.target = self; cross.action = #selector(stop)
         for s in [label, bar, cross] as [NSView] { addSubview(s) }
         let w = min(300, v.bounds.width - 20); autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]   // the view is flipped: it stays at the bottom
         frame = NSRect(x: ((v.bounds.width - w) / 2).rounded(), y: v.isFlipped ? v.bounds.height - 70 : 18, width: w, height: 52)
@@ -311,7 +311,7 @@ final class Fetch {
         let fm = FileManager.default, ssh = Process(), tar = Process(), ask = Pipe(), archive = Pipe()
         // Those of the day before have been used, or never will be.
         Fetch.aside { for u in (try? fm.contentsOfDirectory(at: Fetch.folder, includingPropertiesForKeys: [.creationDateKey])) ?? [] where (try? u.resourceValues(forKeys: [.creationDateKey]).creationDate).map({ $0.timeIntervalSinceNow < -86400 }) == true { try? fm.removeItem(at: u) } }
-        ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); ssh.arguments = ["-o", "BatchMode=yes", "-o", "ControlMaster=no"] + (fm.fileExists(atPath: Link.socket) ? ["-S", Link.socket] : []) + [host, sender]
+        ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); ssh.arguments = SSH.base + ["-o", "BatchMode=yes", "-o", "ControlMaster=no"] + (fm.fileExists(atPath: Link.socket) ? ["-S", Link.socket] : []) + [host, sender]
         tar.executableURL = URL(fileURLWithPath: "/usr/bin/tar"); tar.arguments = ["-xf", "-", "-C", to.path]
         ssh.standardInput = ask; ssh.standardOutput = archive; tar.standardInput = archive
         self.ssh = ssh
@@ -375,7 +375,7 @@ final class Fetch {
     }
     private func tick() {
         guard let pill, !over else { return }
-        pill.say("Copie de \(paths.count == 1 ? "« \((paths[0] as NSString).lastPathComponent) »" : "\(paths.count) fichiers")", size.map { min(Double(Upload.size(to)) / Double(max($0, 1)), 1) } ?? 0)
+        pill.say(loc("Copying \(paths.count == 1 ? loc("“\((paths[0] as NSString).lastPathComponent)”") : loc("\(paths.count) files"))"), size.map { min(Double(Upload.size(to)) / Double(max($0, 1)), 1) } ?? 0)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.tick() }
     }
 }

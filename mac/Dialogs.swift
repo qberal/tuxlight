@@ -17,7 +17,7 @@ enum Vault {
     }
     static func forget(_ account: String) { SecItemDelete(query(account) as CFDictionary) }
     static func read(_ account: String, then: @escaping (String?) -> Void) {
-        LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "remplir le mot de passe demandé par \(host)") { ok, _ in
+        LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: loc("fill in the password \(host) asks for")) { ok, _ in
             var out: CFTypeRef?
             if ok { SecItemCopyMatching(query(account).merging([kSecReturnData as String: true]) { $1 } as CFDictionary, &out) }
             let s = (out as? Data).map { String(decoding: $0, as: UTF8.self) }
@@ -41,7 +41,7 @@ final class NativeDialog: NSObject {
     let account: String
 
     /// Buttons that throw something away must not be one Return away.
-    private static let harsh = ["supprimer", "abandonner", "ne pas enregistrer", "effacer", "delete", "discard", "don't save", "remove", "éteindre", "redémarrer"]
+    private static let harsh = ["supprimer", "abandonner", "ne pas enregistrer", "effacer", "delete", "discard", "don't save", "remove", "éteindre", "redémarrer", "power off", "restart", "log out"]
 
     init(form: [Field], title: String, icon: NSImage?, tried: Bool = false) {
         self.form = form
@@ -58,14 +58,14 @@ final class NativeDialog: NSObject {
         for (n, i) in order.enumerated() {
             let b = alert.addButton(withTitle: buttons[i].text.replacingOccurrences(of: "_", with: "")), l = buttons[i].text.lowercased().replacingOccurrences(of: "_", with: "")
             let harsh = NativeDialog.harsh.contains { l.contains($0) }
-            b.keyEquivalent = l == "annuler" || l == "cancel" || l == "fermer" && buttons.count > 1 ? "\u{1b}" : n == 0 && !(harsh && buttons[i].main != true) ? "\r" : ""
+            b.keyEquivalent = l == "annuler" || l == "cancel" || ["fermer", "close"].contains(l) && buttons.count > 1 ? "\u{1b}" : n == 0 && !(harsh && buttons[i].main != true) ? "\r" : ""
             b.hasDestructiveAction = harsh; b.isEnabled = buttons[i].enabled ?? true || !form.filter { $0.kind == "entry" }.isEmpty
         }
         let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
         for f in form {
             if f.kind == "entry" {
                 let t = f.secret == true ? NSSecureTextField() : NSTextField()
-                t.placeholderString = f.text.isEmpty ? (f.secret == true ? "Mot de passe" : "") : f.text
+                t.placeholderString = f.text.isEmpty ? (f.secret == true ? loc("Password") : "") : f.text
                 if f.secret == true { t.contentType = .password }
                 t.translatesAutoresizingMaskIntoConstraints = false; t.widthAnchor.constraint(equalToConstant: 260).isActive = true
                 entries.append(t); stack.addArrangedSubview(t)
@@ -75,7 +75,7 @@ final class NativeDialog: NSObject {
             }
         }
         if entries.contains(where: { $0 is NSSecureTextField }) {
-            let b = NSButton(checkboxWithTitle: "Mémoriser dans le trousseau du Mac", target: nil, action: nil); b.state = Vault.has(account) ? .on : .off
+            let b = NSButton(checkboxWithTitle: loc("Remember in the Mac's Keychain"), target: nil, action: nil); b.state = Vault.has(account) ? .on : .off
             keep = b; stack.addArrangedSubview(b)
         }
         if !stack.arrangedSubviews.isEmpty { stack.frame = NSRect(origin: .zero, size: stack.fittingSize); alert.accessoryView = stack }
@@ -141,10 +141,10 @@ final class NativeDialog: NSObject {
 final class LoginFiller: NSObject {
     private let user = NSTextField(), pass = NSSecureTextField()
     func run(on w: NSWindow, type: @escaping (_ user: String, _ password: String) -> Void) {
-        let a = NSAlert(); a.messageText = "Remplir un mot de passe"
-        a.informativeText = "Clic droit dans un champ, puis « Remplissage automatique » pour choisir dans l'app Mots de passe. Le texte est ensuite tapé là où se trouve le curseur sur le PC."
-        a.addButton(withTitle: "Remplir"); a.addButton(withTitle: "Annuler").keyEquivalent = "\u{1b}"
-        user.placeholderString = "Identifiant (facultatif)"; user.contentType = .username; pass.placeholderString = "Mot de passe"; pass.contentType = .password
+        let a = NSAlert(); a.messageText = loc("Fill in a password")
+        a.informativeText = loc("Right-click a field, then “AutoFill” to choose from the Passwords app. The text is then typed where the cursor is on the PC.")
+        a.addButton(withTitle: loc("Fill In")); a.addButton(withTitle: loc("Cancel")).keyEquivalent = "\u{1b}"
+        user.placeholderString = loc("User name (optional)"); user.contentType = .username; pass.placeholderString = loc("Password"); pass.contentType = .password
         let s = NSStackView(views: [user, pass]); s.orientation = .vertical; s.spacing = 8
         for f in [user, pass] as [NSTextField] { f.translatesAutoresizingMaskIntoConstraints = false; f.widthAnchor.constraint(equalToConstant: 280).isActive = true }
         s.frame = NSRect(origin: .zero, size: s.fittingSize); a.accessoryView = s; a.layout(); a.window.initialFirstResponder = user

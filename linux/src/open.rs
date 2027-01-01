@@ -20,7 +20,7 @@ use std::{
 };
 
 const LAUNCHER: &str = "tuxlight-open.desktop";
-const MARK: &str = "# Tuxlight : présent tant qu'un Mac est connecté.";
+const MARK: &str = "# Tuxlight: here while a Mac is connected.";
 
 /// The program in front, which asks for whatever is opened now.
 static FRONT: Mutex<String> = Mutex::new(String::new());
@@ -62,7 +62,7 @@ pub fn offer(asked: &[String], on: bool) {
         if asked.is_empty() && !on { end(); return Ok(()); }
         serve()?;
         // Not NoDisplay: « Ouvrir avec » would not show it either.
-        write(&launcher(), &format!("[Desktop Entry]\nType=Application\nName=Mac\nComment=Ouvre le fichier avec l’app du Mac\nIcon=video-display\nExec=\"{}\" open %U\nStartupNotify=false\n", env::current_exe()?.display()))?;
+        write(&launcher(), &format!("[Desktop Entry]\nType=Application\nName=Mac\nComment=Opens the file with the app of the Mac\nComment[fr]=Ouvre le fichier avec l’app du Mac\nIcon=video-display\nExec=\"{}\" open %U\nStartupNotify=false\n", env::current_exe()?.display()))?;
         write(&to, &format!("{MARK}\n[Default Applications]\n{}", asked.iter().map(|t| format!("{t}={LAUNCHER}\n")).collect::<String>()))
     })();
     match r { Ok(()) => log!("the Mac is asked about {} kinds of files", asked.len()), Err(e) => log!("files for the Mac: {e}") }

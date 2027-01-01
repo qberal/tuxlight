@@ -19,6 +19,8 @@ struct HelperMessage: Codable {
     var drag: DragSaid?, dragged: Dragged?
     var qt: [Int]?
     var open: Opening?
+    var found: Int?, files: [Found]?
+    struct Found: Codable { let path: String, dir: Bool }
 }
 
 final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
@@ -42,16 +44,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     private var connected = false, locked = false, extensionLoaded = true, greeted = false, listed = false, retry = 0.5
     private var reads = false, ready = false   // the PC can describe its menus and dialogs; it answers questions
     private var programs: [RemoteApp] = [] { didSet { catalog.programs = programs } }
-    private let catalog = Catalog()
+    let catalog = Catalog()
     private lazy var launcher = Launcher(catalog)
     private let sound = SoundPlayer()
     private let defaults = UserDefaults.standard
-    private lazy var clipboard = Clipboard(link)
+    private(set) lazy var clipboard = Clipboard(link)
     /// Tuxlight itself also brings the files, the notifications, and takes the microphone there.
-    private lazy var files = Files()
-    private lazy var microphone = Microphone(link)
-    private let notes = Notes()
-    private lazy var openers = Openers(self)
+    private(set) lazy var files = Files()
+    private(set) lazy var microphone = Microphone(link)
+    let notes = Notes()
+    private(set) lazy var openers = Openers(self)
     private var alone: Bool { separate && inputFile == nil }   // tests take none of the user's own
     private func here(_ test: String) -> Bool { isMain && (alone || option(test) != nil) }
     private var filesHere: Bool { here("--share") }
@@ -61,6 +63,21 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     private var clipboardHere: Bool { isMain && (option("--pasteboard") != nil || separate && inputFile == nil) }   // tests stay away from the real one
     private(set) var mode = Mode.windows { didSet { catalog.mode = mode } }
     var isConnected: Bool { connected && !link.away }
+    /// Ready for an action of Spotlight: the PC has said what it has.
+    var answers: Bool { isConnected && ready && listed && !programs.isEmpty }
+    /// Started for such an action: the launcher does not open by itself.
+    func unseen() { greeted = true }
+    private var finds: [Int: CheckedContinuation<[String], Never>] = [:], asks = 0
+    /// Files of the PC by name, or the last ones used there: paths from its home folder, with / after a folder.
+    @MainActor func find(_ text: String) async -> [String] {
+        asks += 1; let k = asks
+        return await withCheckedContinuation { c in
+            finds[k] = c; link.tell(["find": text, "key": k])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in finds.removeValue(forKey: k)?.resume(returning: []) }
+        }
+    }
+    /// To the PC and back, in milliseconds.
+    var delay: Double? { connected ? (link.state?.rtt ?? clock?.rtt).map { $0 / 1000 } : nil }
     private var awake: NSObjectProtocol?, told: DispatchSourceSignal?
 
     func mirror(_ id: UInt64) -> Mirror? { id == 0 ? nil : mirrors.values.first { $0.info.id == id } }
@@ -94,12 +111,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if inputFile != nil { every(0.1) { [unowned self] in replay() } }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if isMain {
+            if separate || here("--actions") { Actions.app = self }
             if separate { Link.holdMaster(); Link.holdRelay(); Bundles.work.async { Bundles.refresh() }; startLauncher(); startModes(); watchFront() }
             if clipboardHere { every(0.2) { [unowned self] in clipboard.look() } }
             if openersHere { files.onReady = { [unowned self] in openers.ready = $0 }; if inputFile != nil { openers.ready = true } }
             if alone { NSApp.servicesProvider = openers }
             if alone { notes.start(); notes.onOpen = { [unowned self] in open(from: $0, site: $1) } }
-            connect(after: separate ? 40 : 0)
+            if alone { Task { @MainActor in await Setup.follow(); connect(after: 40) } } else { connect(after: separate ? 40 : 0) }
         } else {
             if isDesktop {
                 desktop = Desktop(app: self); desktop!.show()
@@ -126,6 +144,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if tries > 0, !FileManager.default.fileExists(atPath: Link.socket) { DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [self] in connect(after: tries - 1) } } else { link.connect() }
     }
     func applicationWillTerminate(_ n: Notification) { releaseKeys(); if isDesktop, !byUs { Mode.change(.windows) }; if filesHere { files.stop() }; link.stop(); if separate { Link.dropMaster() } }
+    /// Before the PC side goes away: nothing here uses it any more, and nothing comes back.
+    func quiesce() { files.stop(); again?.cancel(); link.onClose = nil; link.stop(); Link.dropMaster(); for id in Bundles.programs() + [desktopId] { Bundles.running(id)?.terminate() } }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }
     func applicationDidResignActive(_ n: Notification) { releaseKeys() }
     func applicationShouldHandleReopen(_ s: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -175,7 +195,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     }
     private func desktopClosed() { if mode != .windows, Bundles.running(desktopId) == nil { before = []; Mode.change(.windows) } }
     @objc private func chooseMode(_ i: NSMenuItem) { if let m = (i.representedObject as? String).flatMap(Mode.init) { choose(m) } }
-    private func choose(_ m: Mode) { if m != mode { Mode.change(m) } else if m != .windows, separate { showDesktop() } }
+    func choose(_ m: Mode) { if m != mode { Mode.change(m) } else if m != .windows, separate { showDesktop() } }
 
     private func enter(_ m: Mode) {
         guard m != mode else { return }
@@ -195,7 +215,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     }
     private func showDesktop() {
         do {
-            let u = try Bundles.existing(desktopId).flatMap { Bundles.fresh($0) || Bundles.running(desktopId) != nil ? $0 : nil } ?? Bundles.make(desktopId, name: "Bureau de \(host)", icon: nil)
+            let u = try Bundles.existing(desktopId).flatMap { Bundles.fresh($0) || Bundles.running(desktopId) != nil ? $0 : nil } ?? Bundles.make(desktopId, name: loc("\(host) Desktop"), icon: nil)
             Bundles.open(u, appId: desktopId, window: nil)
         } catch { log("desktop: \(error)") }
     }
@@ -221,10 +241,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     private var tops: [RemoteWindow] { windows.filter { !$0.popup && $0.parent == 0 && $0.dialog != true }.sorted { ($0.app, $0.title, $0.id) < ($1.app, $1.title, $1.id) } }
     /// Why there is no window to show.
     var trouble: String? {
-        locked ? "\(host) est verrouillé : les fenêtres reviendront au déverrouillage" : !isConnected ? "Connexion à \(host)…" : !extensionLoaded ? "L'extension GNOME n'est pas active sur \(host) : ferme puis rouvre ta session là-bas" : nil
+        locked ? loc("\(host) is locked: the windows come back when it is unlocked") : !isConnected ? loc("Connecting to \(host)…") : !extensionLoaded ? loc("The GNOME extension is not running on \(host): log out and back in there") : nil
     }
     private func publish() {
-        guard separate else { return }
+        guard separate || Actions.app === self else { return }
         // Last used first. The PC does not say it, so it is known from the moment we are connected.
         for w in windows where w.focus && !w.popup && w.dialog != true && w.id != focused { focused = w.id; turn += 1; used[w.parent == 0 ? w.id : w.parent] = turn }
         let t = tops.enumerated().sorted { (used[$0.1.id] ?? 0, -$0.0) > (used[$1.1.id] ?? 0, -$1.0) }.map(\.1)
@@ -239,7 +259,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
 
     /// Small pictures of the programs, kept from one time to the next and asked again after a week.
     private static let icons = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Caches/Tuxlight/icons-\(host)")
-    private func askIcons(_ ids: [String]) {
+    func askIcons(_ ids: [String]) {
         guard ready else { return }   // the PC's reader is not there yet; asked again as soon as it is
         try? FileManager.default.createDirectory(at: Controller.icons, withIntermediateDirectories: true)
         let old = Set(ids).filter { !$0.contains("/") && asked.insert($0).inserted }.filter { id in
@@ -280,7 +300,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         case "H":
             let ext = String(decoding: d, as: UTF8.self).contains("\"extension\":true")
             DispatchQueue.main.async { [self] in
-                connected = true; locked = false; extensionLoaded = ext; retry = 0.5; back = Set(mirrors.values.map(\.info.id))
+                connected = true; missed = 0; locked = false; extensionLoaded = ext; retry = 0.5; back = Set(mirrors.values.map(\.info.id))
                 if waiting != nil { tellWaiting() }
                 for _ in 0..<5 { link.send("P") { $0.put(nowMicros()) } }
                 if mode == .windows { link.send("N") { $0.put(UInt8(1)) } }   // Linux title bars: buttons on the left, ours go over them
@@ -294,7 +314,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
                 // Opened by hand: show what there is.
                 if separate, !greeted { greeted = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in if !Bundles.anyRunning, !launcher.visible { launcher.show() } } }
             }
-        case "Z": if d.count == 6 { DispatchQueue.main.async { [self] in locked = true; publish(); tellWaiting(); mirrors.values.forEach { $0.explain() }; desktop?.say("\(host) est verrouillé : le bureau reviendra au déverrouillage"); log("the PC is locked") } }
+        case "Z": if d.count == 6 { DispatchQueue.main.async { [self] in locked = true; publish(); tellWaiting(); mirrors.values.forEach { $0.explain() }; desktop?.say(loc("\(host) is locked: the desktop comes back when it is unlocked")); log("the PC is locked") } }
         case "W":
             guard let list = try? JSONDecoder().decode([RemoteWindow].self, from: d) else { log("bad window list"); return }
             DispatchQueue.main.async { [self] in raw = list; update(list.map { $0.scaled(density) }) }
@@ -320,14 +340,13 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
 
     /// The PC puts its windows on a screen like the Mac's, with room for their shadows: on its own one, four times fewer
     /// pixels, text would be blurry on Retina.
-    private var sharp: Bool { option("--sharp").map { $0 != "0" } ?? (shared.object(forKey: "sharp") as? Bool ?? true) }
-    private func askScreen() {
+    var sharp: Bool { option("--sharp").map { $0 != "0" } ?? (shared.object(forKey: "sharp") as? Bool ?? true) }
+    func askScreen() {
         guard connected, !isDesktop else { return }
         let all = NSScreen.screens, k = all.map(\.backingScaleFactor).max() ?? 2, on = sharp && mode == .windows && !all.isEmpty
         let w = ((all.map(\.frame.width).max() ?? 0) + 160) * k, h = ((all.map(\.frame.height).max() ?? 0) + 200) * k
         link.send("D") { $0.put(UInt16(on ? min(w, 8000) : 0)); $0.put(UInt16(on ? min(h, 8000) : 0)); $0.put(UInt8(on ? k : 0)) }
     }
-    @objc private func toggleSharp(_ i: NSMenuItem) { shared.set(!sharp, forKey: "sharp"); askScreen() }
     @objc private func screensChanged() { askScreen() }
     /// Everything it says from now on is in other pixels, and its captures have the size of the screen of before.
     private func rescale(_ k: Double) {
@@ -425,7 +444,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         reopen.formUnion(mirrors.values.filter { !$0.info.popup && !$0.isTop }.map(\.info.id))
         menu?.cancel(); questions.values.forEach { $0.dismiss() }; questions = [:]; system?.dismiss(); system = nil; systemForm = nil
         for m in Array(mirrors.values) { if m.isTop { m.suspend() } else { close(m) } }
-        clipboard.bye(); drops.bye(); dragged = nil; if microphoneHere { microphone.bye() }; if !locked { desktop?.say("Reconnexion à \(host)…") }
+        clipboard.bye(); drops.bye(); dragged = nil; if microphoneHere { microphone.bye() }; if !locked { desktop?.say(loc("Reconnecting to \(host)…")) }
+        if !connected { missed += 1 }
         connected = false; locked = false; known = [:]; windows = []; raw = []; clock = nil; downKeys = []; mods = []; reads = false; ready = false; listed = !mirrors.isEmpty || isMain; sound.stop(); unsure = nil; publish()
         let w = DispatchWorkItem { [self] in again = nil; tried = ProcessInfo.processInfo.systemUptime; connect(after: separate || isMain || quiet ? 0 : 30) }
         again = w; DispatchQueue.main.asyncAfter(deadline: .now() + retry, execute: w)
@@ -485,6 +505,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
             log("no answer from the PC"); link.doubt(word.duration(to: .now), since: ProcessInfo.processInfo.systemUptime - asked, online: network.currentPath.status == .satisfied)
         }
     }
+    /// Tries in a row without the PC.
+    private(set) var missed = 0
+    /// Somebody waits for it. Returns how many of them say that it is not there: one that started before this does not count.
+    func soon() -> Int { let now = again != nil; if now { hurry() }; return missed + (now ? 1 : 2) }
     /// The PC stopped filming a window. It is still there: once more, in the same window.
     func again(_ m: Mirror) {
         guard connected, mirrors[m.sid] === m, let i = windows.first(where: { $0.id == m.info.id }) else { return }
@@ -518,10 +542,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
             }
             tellWaiting()
         }
-        late(option("--waiting").flatMap(Double.init) ?? 25) { [self] in if trouble == nil { waiting?.say("\(name) ne montre aucune fenêtre", retry: true) } }
+        late(option("--waiting").flatMap(Double.init) ?? 25) { [self] in if trouble == nil { waiting?.say(loc("\(name) shows no window"), retry: true) } }
     }
     private var name: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? appName }
-    private func tellWaiting() { waiting?.say(trouble ?? "Ouverture de \(name)…") }
+    private func tellWaiting() { waiting?.say(trouble ?? loc("Opening \(name)…")) }
     func appeared(_ m: Mirror) { if m.isTop, let w = waiting { waiting = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { w.dismiss() } } }
 
     private func bringOut(_ w: NSWindow) {
@@ -543,6 +567,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if o.ready == true { ready = true; reads = o.a11y ?? false; if let onlyApp { link.tell(["only": onlyApp]) }; if notesHere { link.tell(["notifications": 1]) }; if openersHere { openers.tell() }; log("menus and dialogs readable: \(reads)"); publish() }
         else if let q = o.qt { qt.formUnion(q) }
         else if let q = o.open { openers.open(q) }
+        else if let k = o.found { finds.removeValue(forKey: k)?.resume(returning: (o.files ?? []).map { $0.path + ($0.dir ? "/" : "") }) }
         else if let d = o.drag { drops.told(d) }
         else if let d = o.dragged { dragging(d); if dumpDir != nil { trace("dragged \(d)") } }
         else if let n = o.note { show(n) }
@@ -676,7 +701,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     // MARK: One Mac app per program
 
     private var pending: [String: (window: UInt64?, way: Bundles.Way)] = [:], adding = Set<String>()
-    private func openApp(_ appId: String, window: UInt64?, _ way: Bundles.Way = .front) {
+    func openApp(_ appId: String, window: UInt64?, _ way: Bundles.Way = .front) {
         if mode != .windows, way == .front { bring(program: appId); return showDesktop() }
         if let u = Bundles.existing(appId), Bundles.fresh(u) || Bundles.running(appId) != nil { return Bundles.open(u, appId: appId, window: window, way) }
         pending[appId] = (window, way); link.tell(["icon": appId])
@@ -696,7 +721,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
                 log("app for \(appId): \(error)")
                 RunLoop.main.perform { [self] in
                     adding.remove(appId); showChosen()
-                    let a = NSAlert(); a.messageText = "Impossible de préparer \(name)"; a.informativeText = error.localizedDescription; a.runModal()
+                    let a = NSAlert(); a.messageText = loc("\(name) could not be prepared"); a.informativeText = error.localizedDescription; a.runModal()
                 }
             }
         }
@@ -711,8 +736,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
             DispatchQueue.main.async { [self] in showChosen() }
         }
     }
-    private func showChosen() { let c = Bundles.chosen.union(adding); if catalog.chosen != c { catalog.chosen = c } }
-    @objc private func chooseApps() { launcher.show(choosing: true) }
+    func showChosen() { let c = Bundles.chosen.union(adding); if catalog.chosen != c { catalog.chosen = c } }
     /// In the menu of a small app: Tuxlight does it.
     @objc private func toggleChosen() { if let onlyApp { Signal.choose.send((Bundles.chosen.contains(onlyApp) ? "0 " : "1 ") + onlyApp) } }
     func validateMenuItem(_ i: NSMenuItem) -> Bool {
@@ -914,112 +938,99 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         let browser = onlyApp == nil || ["edge", "chrom", "firefox", "brave"].contains { onlyApp!.lowercased().contains($0) }
 
         let a = add(name)
-        if onlyApp != nil { if !isDesktop { press(a, "Réglages…", ",", .command, Combo(mods: [ctrl], code: 51)) }
-            let i = a.addItem(withTitle: "Son sur le Mac", action: #selector(toggleSound(_:)), keyEquivalent: ""); i.target = self; i.state = soundHere ? .on : .off
-            if !isDesktop { a.addItem(withTitle: "Afficher dans Spotlight", action: #selector(toggleChosen), keyEquivalent: "").target = self }
+        if separate { a.addItem(withTitle: loc("Settings…"), action: #selector(showSettings), keyEquivalent: ",").target = self; a.addItem(.separator()) }
+        if onlyApp != nil { if !isDesktop { press(a, loc("Settings…"), ",", .command, Combo(mods: [ctrl], code: 51)) }
+            let i = a.addItem(withTitle: loc("Sound on the Mac"), action: #selector(toggleSound(_:)), keyEquivalent: ""); i.target = self; i.state = soundHere ? .on : .off
+            if !isDesktop { a.addItem(withTitle: loc("Show in Spotlight"), action: #selector(toggleChosen), keyEquivalent: "").target = self }
             a.addItem(.separator()) }
         let services = NSMenu(); a.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services; NSApp.servicesMenu = services
         a.addItem(.separator())
-        a.addItem(withTitle: "Masquer \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        a.addItem(withTitle: "Masquer les autres", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
-        a.addItem(withTitle: "Tout afficher", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        a.addItem(withTitle: loc("Hide \(name)"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        a.addItem(withTitle: loc("Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h").keyEquivalentModifierMask = [.command, .option]
+        a.addItem(withTitle: loc("Show All"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         a.addItem(.separator())
-        a.addItem(withTitle: "Quitter \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        if onlyApp != nil, !isDesktop { let q = a.addItem(withTitle: "Quitter aussi sur \(host)", action: #selector(quitBoth), keyEquivalent: "q"); q.keyEquivalentModifierMask = [.command, .option]; q.target = self }
+        a.addItem(withTitle: loc("Quit \(name)"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        if onlyApp != nil, !isDesktop { let q = a.addItem(withTitle: loc("Also Quit on \(host)"), action: #selector(quitBoth), keyEquivalent: "q"); q.keyEquivalentModifierMask = [.command, .option]; q.target = self }
 
-        let f = add("Fichier")
-        if browser { press(f, "Nouvel onglet", "t", .command, Combo(mods: [ctrl], code: key("t"))) }
-        press(f, "Nouvelle fenêtre", "n", .command, Combo(mods: [ctrl], code: key("n")))
-        press(f, "Ouvrir…", "o", .command, Combo(mods: [ctrl], code: key("o")))
+        let f = add(loc("File"))
+        if browser { press(f, loc("New Tab"), "t", .command, Combo(mods: [ctrl], code: key("t"))) }
+        press(f, loc("New Window"), "n", .command, Combo(mods: [ctrl], code: key("n")))
+        press(f, loc("Open…"), "o", .command, Combo(mods: [ctrl], code: key("o")))
         f.addItem(.separator())
-        press(f, "Fermer", "w", .command, Combo(mods: [ctrl], code: key("w")))
-        press(f, "Enregistrer", "s", .command, Combo(mods: [ctrl], code: key("s")))
-        press(f, "Enregistrer sous…", "s", [.command, .shift], Combo(mods: [ctrl, shift], code: key("s")))
-        f.addItem(.separator()); press(f, "Imprimer…", "p", .command, Combo(mods: [ctrl], code: key("p")))
+        press(f, loc("Close"), "w", .command, Combo(mods: [ctrl], code: key("w")))
+        press(f, loc("Save"), "s", .command, Combo(mods: [ctrl], code: key("s")))
+        press(f, loc("Save As…"), "s", [.command, .shift], Combo(mods: [ctrl, shift], code: key("s")))
+        f.addItem(.separator()); press(f, loc("Print…"), "p", .command, Combo(mods: [ctrl], code: key("p")))
 
-        let e = add("Édition")
-        press(e, "Annuler", "z", .command, Combo(mods: [ctrl], code: key("z")))
-        press(e, "Rétablir", "z", [.command, .shift], Combo(mods: [ctrl, shift], code: key("z")))
+        let e = add(loc("Edit"))
+        press(e, loc("Undo"), "z", .command, Combo(mods: [ctrl], code: key("z")))
+        press(e, loc("Redo"), "z", [.command, .shift], Combo(mods: [ctrl, shift], code: key("z")))
         e.addItem(.separator())
-        press(e, "Couper", "x", .command, Combo(mods: [ctrl], code: key("x")))
-        press(e, "Copier", "c", .command, Combo(mods: [ctrl], code: key("c")))
-        press(e, "Coller", "v", .command, Combo(mods: [ctrl], code: key("v")))
-        press(e, "Coller sans mise en forme", "v", [.command, .shift], Combo(mods: [ctrl, shift], code: key("v")))
-        press(e, "Tout sélectionner", "a", .command, Combo(mods: [ctrl], code: key("a")))
-        e.addItem(.separator()); press(e, "Rechercher…", "f", .command, Combo(mods: [ctrl], code: key("f")))
+        press(e, loc("Cut"), "x", .command, Combo(mods: [ctrl], code: key("x")))
+        press(e, loc("Copy"), "c", .command, Combo(mods: [ctrl], code: key("c")))
+        press(e, loc("Paste"), "v", .command, Combo(mods: [ctrl], code: key("v")))
+        press(e, loc("Paste and Match Style"), "v", [.command, .shift], Combo(mods: [ctrl, shift], code: key("v")))
+        press(e, loc("Select All"), "a", .command, Combo(mods: [ctrl], code: key("a")))
+        e.addItem(.separator()); press(e, loc("Find…"), "f", .command, Combo(mods: [ctrl], code: key("f")))
         e.addItem(.separator())
-        let p = e.addItem(withTitle: "Remplir un mot de passe…", action: #selector(fillLogin), keyEquivalent: ""); p.target = self
+        let p = e.addItem(withTitle: loc("Fill In a Password…"), action: #selector(fillLogin), keyEquivalent: ""); p.target = self
 
-        let v = add("Présentation")
+        let v = add(loc("View"))
         if isDesktop {
             Mode.items(mode, self, #selector(chooseMode(_:))).forEach(v.addItem); v.addItem(.separator())
-            let o = v.addItem(withTitle: "Vue d'ensemble", action: #selector(overview), keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!)); o.keyEquivalentModifierMask = [.command, .control]; o.target = self
-            press(v, "Toutes les apps", "a", [.command, .control], Combo(mods: [PC.superKey], code: key("a")))
-            let x = v.addItem(withTitle: "Adapter l'écran du PC à la fenêtre", action: #selector(toggleFit(_:)), keyEquivalent: ""); x.target = self; x.state = desktop?.fits != false ? .on : .off
+            let o = v.addItem(withTitle: loc("Overview"), action: #selector(overview), keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!)); o.keyEquivalentModifierMask = [.command, .control]; o.target = self
+            press(v, loc("All Apps"), "a", [.command, .control], Combo(mods: [PC.superKey], code: key("a")))
+            let x = v.addItem(withTitle: loc("Fit the PC's Screen to the Window"), action: #selector(toggleFit(_:)), keyEquivalent: ""); x.target = self; x.state = desktop?.fits != false ? .on : .off
             v.addItem(.separator())
         }
         if browser {
-            press(v, "Recharger la page", "r", .command, Combo(mods: [ctrl], code: key("r")))
-            press(v, "Page précédente", "[", .command, Combo(mods: [PC.alt], code: PC.left)); press(v, "Page suivante", "]", .command, Combo(mods: [PC.alt], code: PC.right)); v.addItem(.separator())
+            press(v, loc("Reload Page"), "r", .command, Combo(mods: [ctrl], code: key("r")))
+            press(v, loc("Previous Page"), "[", .command, Combo(mods: [PC.alt], code: PC.left)); press(v, loc("Next Page"), "]", .command, Combo(mods: [PC.alt], code: PC.right)); v.addItem(.separator())
         }
-        press(v, "Taille réelle", "0", .command, Combo(mods: [ctrl], code: 82))
-        press(v, "Zoom avant", "+", .command, Combo(mods: [ctrl], code: 78)); press(v, "Zoom arrière", "-", .command, Combo(mods: [ctrl], code: 74))
-        v.addItem(.separator()); v.addItem(withTitle: "Plein écran", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
+        press(v, loc("Actual Size"), "0", .command, Combo(mods: [ctrl], code: 82))
+        press(v, loc("Zoom In"), "+", .command, Combo(mods: [ctrl], code: 78)); press(v, loc("Zoom Out"), "-", .command, Combo(mods: [ctrl], code: 74))
+        v.addItem(.separator()); v.addItem(withTitle: loc("Enter Full Screen"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
 
-        let w = add("Fenêtre")
-        w.addItem(withTitle: "Placer dans le Dock", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        w.addItem(withTitle: "Réduire/agrandir", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        if !isDesktop { let d = w.addItem(withTitle: "Ne plus afficher sur le Mac", action: #selector(detach), keyEquivalent: "w"); d.keyEquivalentModifierMask = [.command, .option]; d.target = self }
-        w.addItem(.separator()); w.addItem(withTitle: "Tout ramener au premier plan", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        let w = add(loc("Window"))
+        w.addItem(withTitle: loc("Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        w.addItem(withTitle: loc("Zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        if !isDesktop { let d = w.addItem(withTitle: loc("Stop Showing on the Mac"), action: #selector(detach), keyEquivalent: "w"); d.keyEquivalentModifierMask = [.command, .option]; d.target = self }
+        w.addItem(.separator()); w.addItem(withTitle: loc("Bring All to Front"), action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         NSApp.windowsMenu = w
 
         guard isMain, status == nil else { return }
         let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); status = i
-        i.button?.image = NSImage(systemSymbolName: "macwindow.on.rectangle", accessibilityDescription: appName)
+        i.button?.image = Art.glyph; i.button?.setAccessibilityLabel(appName)
         let s = NSMenu(); s.delegate = self; i.menu = s
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         fill(menu); previews()
         if separate {
-            let more = NSMenu(); menu.addItem(.separator()); menu.addItem(withTitle: "Réglages", action: nil, keyEquivalent: "").submenu = more
-            Mode.items(mode, self, #selector(chooseMode(_:))).forEach(more.addItem); more.addItem(.separator())
-            func toggle(_ t: String, _ on: Bool, _ a: Selector) { let i = more.addItem(withTitle: t, action: a, keyEquivalent: ""); i.target = self; i.state = on ? .on : .off }
-            toggle("Presse-papiers partagé", clipboard.on, #selector(toggleClipboard))
-            toggle("Fichiers de \(host) dans le Finder", files.on, #selector(toggleFiles))
-            let o = more.addItem(withTitle: "Ouvrir les fichiers de \(host)", action: nil, keyEquivalent: ""); if files.ready { o.submenu = openers.menu() } else { o.isEnabled = false; o.toolTip = "Il faut « Fichiers de \(host) dans le Finder »." }
-            toggle("Netteté Retina", sharp, #selector(toggleSharp(_:)))
-            toggle("Notifications de \(host)", notes.on, #selector(toggleNotes))
-            toggle("Micro du Mac pour \(host)", microphone.on, #selector(toggleMicrophone))
-            more.addItem(.separator()); more.addItem(withTitle: "Apps dans Spotlight…", action: #selector(chooseApps), keyEquivalent: "").target = self
-            toggle("Ouvrir à la connexion", SMAppService.mainApp.status == .enabled, #selector(toggleLogin))
-            if connected {
-                more.addItem(.separator()); let n = link.state, lost = (n?.loss ?? 0) * 100
-                more.addItem(withTitle: "Connexion " + (n == nil ? "par SSH" : "directe (UDP)") + ((n?.rtt ?? clock?.rtt).map { ", \(Int(($0 / 1000).rounded())) ms" } ?? "") + (lost >= 1 ? ", \(Int(lost)) % de pertes" : ""), action: nil, keyEquivalent: "").isEnabled = false
-            }
-        }
-        menu.addItem(.separator()); menu.addItem(withTitle: "Quitter \(appName)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
+            menu.addItem(.separator()); menu.addItem(withTitle: loc("Settings…"), action: #selector(showSettings), keyEquivalent: ",").target = self
+        } else { menu.addItem(.separator()) }
+        menu.addItem(withTitle: loc("Quit \(appName)"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
     }
     func applicationDockMenu(_ s: NSApplication) -> NSMenu? {
         let m = NSMenu()
-        if let onlyApp { let i = m.addItem(withTitle: "Nouvelle fenêtre", action: #selector(launch(_:)), keyEquivalent: ""); i.target = self; i.representedObject = onlyApp } else { fill(m) }
+        if let onlyApp { let i = m.addItem(withTitle: loc("New Window"), action: #selector(launch(_:)), keyEquivalent: ""); i.target = self; i.representedObject = onlyApp } else { fill(m) }
         return m
     }
 
     private var thumbnails: [UInt64: NSMenuItem] = [:]   // those of the open menu
     private func fill(_ menu: NSMenu) {
         menu.removeAllItems(); thumbnails = [:]
-        if separate { let i = menu.addItem(withTitle: "Lanceur…  \(HotKey.text)", action: #selector(showLauncher), keyEquivalent: ""); i.target = self; if files.ready { menu.addItem(withTitle: "Fichiers de \(host)", action: #selector(showFiles), keyEquivalent: "").target = self }; menu.addItem(.separator()) }
+        if separate { let i = menu.addItem(withTitle: loc("Launcher…  \(HotKey.text)"), action: #selector(showLauncher), keyEquivalent: ""); i.target = self; if files.ready { menu.addItem(withTitle: loc("Files on \(host)"), action: #selector(showFiles), keyEquivalent: "").target = self }; menu.addItem(.separator()) }
         if let t = trouble { menu.addItem(withTitle: t, action: nil, keyEquivalent: "").isEnabled = false; return }
-        if tops.isEmpty { menu.addItem(withTitle: "Aucune fenêtre ouverte sur \(host)", action: nil, keyEquivalent: "").isEnabled = false }
+        if tops.isEmpty { menu.addItem(withTitle: loc("No window open on \(host)"), action: nil, keyEquivalent: "").isEnabled = false }
         for w in tops {
             let t = w.shortTitle
             let i = menu.addItem(withTitle: t.count > 60 ? String(t.prefix(59)) + "…" : t, action: #selector(pick(_:)), keyEquivalent: "")
-            i.target = self; i.representedObject = w.id; i.state = mirror(w.id) == nil ? .off : .on; i.subtitle = w.minimized ? "\(w.app), réduite" : w.app; i.show(thumbnail(w.id)); thumbnails[w.id] = i
+            i.target = self; i.representedObject = w.id; i.state = mirror(w.id) == nil ? .off : .on; i.subtitle = w.minimized ? loc("\(w.app), minimized") : w.app; i.show(thumbnail(w.id)); thumbnails[w.id] = i
         }
         guard separate, !programs.isEmpty else { return }
         menu.addItem(.separator())
-        let all = NSMenu(); menu.addItem(withTitle: "Ouvrir une app de \(host)", action: nil, keyEquivalent: "").submenu = all
+        let all = NSMenu(); menu.addItem(withTitle: loc("Open an App on \(host)"), action: nil, keyEquivalent: "").submenu = all
         for p in programs { let i = all.addItem(withTitle: p.name, action: #selector(start(_:)), keyEquivalent: ""); i.target = self; i.representedObject = p.id; i.show(catalog.icons[p.id].map { let c = $0.copy() as! NSImage; c.size = NSSize(width: 18, height: 18); return c }) }
     }
     /// A window seen from far, the icon of its program in the corner; always the same size, so that the menu does not move when pictures arrive.
@@ -1037,18 +1048,11 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
             return true
         }
     }
-    @objc private func toggleClipboard() { clipboard.on.toggle() }
-    @objc private func toggleFiles() { files.on.toggle(); if files.on, connected { files.start() } }
-    @objc private func toggleNotes() { notes.on.toggle() }
-    @objc private func toggleMicrophone() { microphone.on.toggle() }
+    @objc private func showSettings() { MainActor.assumeIsolated { SettingsWindow.show(self) } }
     @objc private func showFiles() { files.show() }
     @objc private func overview() { releaseKeys(); link.tell(["overview": 1]) }
     @objc private func toggleFit(_ i: NSMenuItem) { guard let desktop else { return }; desktop.fits.toggle(); i.state = desktop.fits ? .on : .off }
-    @objc private func showLauncher() { launcher.show() }
-    @objc private func toggleLogin() {
-        let s = SMAppService.mainApp
-        do { if s.status == .enabled { try s.unregister() } else { try s.register() } } catch { log("login item: \(error)"); NSSound.beep() }
-    }
+    @objc func showLauncher() { launcher.show() }
     @objc private func pick(_ i: NSMenuItem) { if let id = i.representedObject as? UInt64, let w = windows.first(where: { $0.id == id }) { open(w) } }
     @objc private func start(_ i: NSMenuItem) { if let id = i.representedObject as? String { openApp(id, window: nil) } }
     @objc private func launch(_ i: NSMenuItem) { if let id = i.representedObject as? String { link.tell(["launch": id]) } }
@@ -1084,12 +1088,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
             switch a[0] {
             case "pick": menu?.pick(rest) ?? log("replay: no menu"); continue
             case "cancel": menu?.cancel(); continue
+            case "action": Task { @MainActor in await Actions.play(a.count > 1 ? a[1] : "", a.dropFirst(2).joined(separator: " ")) }; continue
             case "launcher": rest == "hide" ? launcher.hide() : launcher.show(choosing: rest == "choose"); continue
             case "choose", "unchoose": choose(rest, a[0] == "choose"); continue
             case "search": catalog.query = rest; log("found \(catalog.shownWindows.map(\.title)) \(catalog.shownPrograms.map(\.name))"); continue
             case "move": a.dropFirst().forEach { catalog.move($0 == "left" ? .left : $0 == "right" ? .right : $0 == "up" ? .up : .down) }; log("selected \(catalog.selected) of \(catalog.shownWindows.count) + \(catalog.shownPrograms.count)"); continue
             case "there": openers.openThere(rest.components(separatedBy: "|").map { URL(fileURLWithPath: $0) }); continue
-            case "openers": openers.menu().items.forEach { i in log("opens \(i.title) \(i.subtitle ?? "") \(i.submenu?.items.map { ($0.state == .on ? "*" : "") + $0.title } ?? [])"); if a.count > 2, i.title.hasPrefix(a[1]), let s = i.submenu, let k = Int(a[2]) { s.performActionForItem(at: k) } }; continue
+            case "dark": NSApp.appearance = NSAppearance(named: .darkAqua); continue
+            case "speak": MainActor.assumeIsolated { SettingsModel(self).speak(rest, sure: true) }; continue
+            case "settings": MainActor.assumeIsolated { SettingsWindow.show(self, a.count > 1 ? SettingsModel.Page(rawValue: a[1]) : nil) }; continue
+            case "openers": for k in Kind.known { log("opens \(k.name) \(openers.of(k).name) \(k.with ?? "")"); if a.count > 2, k.name.hasPrefix(a[1]), let n = Int(a[2]) { openers.set(k, Place.allCases[n]) } }
+                for (id, name) in programsNow(and: Array(openers.programs.keys)) { log("opens \(name) \(openers.programs[id]?.name ?? "-")"); if a.count > 2, name.hasPrefix(a[1]), let n = Int(a[2]) { openers.set(id, n == 0 ? nil : Place.allCases[n - 1]) } }
+                continue
             case "enter": launcher.open(catalog.selected); continue
             case "press-key": for k in a.dropFirst().compactMap(UInt16.init) { if let p = launcher.panel, let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: t, windowNumber: p.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: k) { p.sendEvent(e) } }; log("launcher visible \(launcher.visible), selected \(catalog.selected)"); continue
             case "mode": if let m = Mode(rawValue: rest) { choose(m) }; continue

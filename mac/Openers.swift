@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// Where files open. The user chooses by kind of file, and may choose otherwise for all that one program of the PC opens.
 enum Place: String, CaseIterable {
     case mac, pc, both, ask
-    var name: String { switch self { case .mac: "Sur le Mac"; case .pc: "Sur \(host)"; case .both: "Sur les deux"; case .ask: "Demander" } }
+    var name: String { switch self { case .mac: loc("On the Mac"); case .pc: loc("On \(host)"); case .both: loc("On Both"); case .ask: loc("Ask") } }
 }
 
 /// The kinds of files, as one thinks of them, with what GNOME calls them and an extension that macOS knows for each.
@@ -15,7 +15,7 @@ enum Kind: String, CaseIterable {
     case other   // only when the user takes « Mac » in « Ouvrir avec… » on the PC
     static let known = allCases.filter { $0 != .other }
 
-    var name: String { switch self { case .pdf: "PDF"; case .images: "Images"; case .media: "Vidéos et musique"; case .office: "Documents Office"; case .text: "Textes et code"; case .web: "Pages et liens web"; case .folders: "Dossiers"; case .other: "Autres" } }
+    var name: String { switch self { case .pdf: "PDF"; case .images: "Images"; case .media: loc("Videos and Music"); case .office: loc("Office Documents"); case .text: loc("Text and Code"); case .web: loc("Web Pages and Links"); case .folders: loc("Folders"); case .other: loc("Others") } }
     /// Better on the Mac without a doubt; the rest stays where it is until the user says otherwise.
     var usual: Place { switch self { case .pdf, .images, .media, .office: .mac; default: .pc } }
     /// kind of the PC -> extension; empty: not a file.
@@ -87,10 +87,10 @@ final class Openers: NSObject {
     init(_ app: Controller) { self.app = app }
 
     // What the user wants.
-    private func of(_ k: Kind) -> Place { (shared.dictionary(forKey: "open.kinds")?[k.rawValue] as? String).flatMap(Place.init) ?? k.usual }
-    private func set(_ k: Kind, _ p: Place) { var d = shared.dictionary(forKey: "open.kinds") ?? [:]; d[k.rawValue] = p.rawValue; shared.set(d, forKey: "open.kinds"); tell() }
-    private var programs: [String: Place] { (shared.dictionary(forKey: "open.programs") ?? [:]).compactMapValues { ($0 as? String).flatMap(Place.init) } }
-    private func set(_ program: String, _ p: Place?) { var d = shared.dictionary(forKey: "open.programs") ?? [:]; d[program] = p?.rawValue; shared.set(d, forKey: "open.programs"); tell() }
+    func of(_ k: Kind) -> Place { (shared.dictionary(forKey: "open.kinds")?[k.rawValue] as? String).flatMap(Place.init) ?? k.usual }
+    func set(_ k: Kind, _ p: Place) { var d = shared.dictionary(forKey: "open.kinds") ?? [:]; d[k.rawValue] = p.rawValue; shared.set(d, forKey: "open.kinds"); tell() }
+    var programs: [String: Place] { (shared.dictionary(forKey: "open.programs") ?? [:]).compactMapValues { ($0 as? String).flatMap(Place.init) } }
+    func set(_ program: String, _ p: Place?) { var d = shared.dictionary(forKey: "open.programs") ?? [:]; d[program] = p?.rawValue; shared.set(d, forKey: "open.programs"); tell() }
 
     /// Tells the PC which kinds of files to ask about. The others open there without us.
     func tell() {
@@ -123,7 +123,8 @@ final class Openers: NSObject {
         log("open: \(here.count) on the Mac, \(there.count) on the PC, \(doubt.count) to ask, for \(o.from)")
         // The PC gives up on a Mac that says nothing; a program may take its time to start here.
         if !here.isEmpty || !doubt.isEmpty { app.link.tell(["opened": o.key, "wait": true]) }
-        guard !doubt.isEmpty else { return go(o, here, there) }
+        let answer = { [self] (pc: [Int]) in if !pc.isEmpty { app.expectWindow() }; app.link.tell(["opened": o.key, "pc": pc]) }
+        guard !doubt.isEmpty else { return go(here, there, answer) }
         RunLoop.main.perform { [self] in
             switch ask(doubt, from: o.from) {
             case .mac: here += doubt
@@ -131,18 +132,31 @@ final class Openers: NSObject {
             case .both: here += doubt; there.formUnion(doubt.map(\.index))
             default: break
             }
-            go(o, here, there)
+            go(here, there, answer)
+        }
+    }
+
+    /// From Spotlight: a file of the PC opens where the user wants those of its kind. `file`: from the PC's home folder, with / after a folder.
+    func open(file: String) {
+        let ext = (file as NSString).pathExtension.lowercased(), text = UTType(filenameExtension: ext)?.conforms(to: .text) == true
+        let kind = file.hasSuffix("/") ? .folders : Kind.known.first { $0.types.values.contains(ext) } ?? (text ? Kind.text : .other)
+        let i = Item(index: 0, kind: kind, type: kind.types.first { $0.value == ext }?.key ?? kind.types.keys.first ?? "", path: file, url: nil)
+        var place = kind == .other ? .pc : of(kind)
+        RunLoop.main.perform { [self] in
+            if place == .ask { guard let p = ask([i], from: "") else { return }; place = p }
+            log("open: \(kind.rawValue) from Spotlight, \(place.rawValue)")
+            go(place == .pc ? [] : [i], place == .mac ? [] : [0]) { [self] pc in if !pc.isEmpty { app.expectWindow(); app.link.tell(["openThere": [file]]) } }
         }
     }
 
     /// nil: neither.
     private func ask(_ items: [Item], from: String) -> Place? {
         let a = NSAlert(), kinds = Set(items.map(\.kind)), with = items[0].kind == .folders ? "Finder" : items[0].kind.app(type: items[0].type, name: items[0].name).map(Kind.title)
-        a.messageText = items.count == 1 ? "Où ouvrir « \(items[0].name) » ?" : "Où ouvrir ces \(items.count) fichiers ?"
-        a.informativeText = with.map { "Sur le Mac, ce sera dans \($0)." } ?? ""
-        for t in [Place.mac, .pc, .both].map(\.name) + ["Annuler"] { a.addButton(withTitle: t) }
+        a.messageText = items.count == 1 ? loc("Where should “\(items[0].name)” open?") : loc("Where should these \(items.count) files open?")
+        a.informativeText = with.map { loc("On the Mac, it will be in \($0).") } ?? ""
+        for t in [Place.mac, .pc, .both].map(\.name) + [loc("Cancel")] { a.addButton(withTitle: t) }
         a.buttons[3].keyEquivalent = "\u{1b}"
-        a.showsSuppressionButton = kinds.count == 1; a.suppressionButton?.title = "Toujours pour « \(items[0].kind.name) »"
+        a.showsSuppressionButton = kinds.count == 1; a.suppressionButton?.title = loc("Always for “\(items[0].kind.name)”")
         if quiet { log("ask \(a.messageText) \(a.buttons.map(\.title)) \(a.suppressionButton?.title ?? "")"); return Place(rawValue: option("--answer") ?? "") }
         NSApp.activate()
         let r = a.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
@@ -152,7 +166,8 @@ final class Openers: NSObject {
         return p
     }
 
-    private func go(_ o: Opening, _ here: [Item], _ there: Set<Int>) {
+    /// `then`: with those left to the PC.
+    private func go(_ here: [Item], _ there: Set<Int>, _ then: @escaping ([Int]) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let group = DispatchGroup(), lock = NSLock(); var left = there
             func back(_ i: Item, _ why: String) { log("open: \(i.type) stays on the PC: \(why)"); lock.lock(); left.insert(i.index); lock.unlock() }
@@ -180,7 +195,7 @@ final class Openers: NSObject {
             }
             _ = group.wait(timeout: .now() + 20)   // a program of the Mac that starts slowly is not a failure
             lock.lock(); let pc = left.sorted(); lock.unlock()
-            DispatchQueue.main.async { [self] in if !pc.isEmpty { app.expectWindow() }; app.link.tell(["opened": o.key, "pc": pc]) }
+            DispatchQueue.main.async { then(pc) }
         }
     }
     /// A file just written on the PC may take a moment to be seen from here.
@@ -189,41 +204,11 @@ final class Openers: NSObject {
         return false
     }
 
-    // MARK: The menu
-
-    func menu() -> NSMenu {
-        let m = NSMenu()
-        func choices(_ now: Place?, _ first: [(String, Place?)], _ f: @escaping (Place?) -> Void) -> NSMenu {
-            let s = NSMenu()
-            for (t, p) in first { let i = Choice(t, f, p); i.state = now == p ? .on : .off; s.addItem(i) }
-            return s
-        }
-        let places = Place.allCases.map { ($0.name, Optional($0)) }
-        for k in Kind.known {
-            let now = of(k), i = m.addItem(withTitle: k.name, action: nil, keyEquivalent: ""); i.subtitle = now == .mac ? k.with.map { "\(now.name), avec \($0)" } ?? now.name : now.name
-            i.submenu = choices(now, places) { [unowned self] in set(k, $0!) }
-        }
-        let known = app.programsNow(and: Array(programs.keys))
-        guard !known.isEmpty else { return m }
-        m.addItem(.separator()); m.addItem(.sectionHeader(title: "Selon l'app"))
-        for (id, name) in known {
-            let i = m.addItem(withTitle: name, action: nil, keyEquivalent: ""); if let p = programs[id] { i.subtitle = "Toujours : \(p.name.prefix(1).lowercased() + p.name.dropFirst())" }
-            i.submenu = choices(programs[id], [("Selon le type", nil)] + places) { [unowned self] in set(id, $0) }
-        }
-        return m
-    }
-    private final class Choice: NSMenuItem {
-        private let f: (Place?) -> Void, p: Place?
-        init(_ t: String, _ f: @escaping (Place?) -> Void, _ p: Place?) { self.f = f; self.p = p; super.init(title: t, action: #selector(go), keyEquivalent: ""); target = self }
-        required init(coder: NSCoder) { fatalError() }
-        @objc private func go() { f(p) }
-    }
-
     // MARK: From the Finder: « Ouvrir sur le PC Linux »
 
     /// The service of the Finder's menu, see Info.plist.
     @objc func openThere(_ p: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
-        guard app.isConnected else { error.pointee = "\(host) n'est pas connecté" as NSString; return }
+        guard app.isConnected else { error.pointee = loc("\(host) is not connected") as NSString; return }
         openThere(p.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [])
     }
     /// Files of the PC open where they are; the others are sent there first.

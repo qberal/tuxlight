@@ -17,6 +17,7 @@ mod drag;
 #[allow(clippy::all, warnings)]
 mod ffi;
 mod files;
+mod find;
 mod gpu;
 mod host;
 mod load;

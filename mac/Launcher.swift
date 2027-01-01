@@ -35,7 +35,7 @@ final class Catalog: ObservableObject {
 
     private static func words(_ s: String) -> [Substring] { s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).split { !$0.isLetter && !$0.isNumber } }
     /// 0 is best; nil: not this one. Every word typed must be found.
-    private func rank(_ texts: String...) -> Int? {
+    private func rank(_ query: String, _ texts: String...) -> Int? {
         let asked = Catalog.words(query)
         if asked.isEmpty { return 0 }
         var worst = 0
@@ -48,8 +48,10 @@ final class Catalog: ObservableObject {
         return worst
     }
     private func pick<T>(_ all: [T], _ r: (T) -> Int?) -> [T] { all.enumerated().compactMap { i, x in r(x).map { ($0, i, x) } }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2) }
-    var shownWindows: [RemoteWindow] { choosing ? [] : pick(windows) { rank($0.app, $0.title, $0.wmClass ?? "") } }
-    var shownPrograms: [RemoteApp] { pick(programs) { rank($0.name) } }
+    func windows(_ query: String) -> [RemoteWindow] { pick(windows) { rank(query, $0.app, $0.title, $0.wmClass ?? "") } }
+    func programs(_ query: String) -> [RemoteApp] { pick(programs) { rank(query, $0.name) } }
+    var shownWindows: [RemoteWindow] { choosing ? [] : windows(query) }
+    var shownPrograms: [RemoteApp] { programs(query) }
 
     func fresh() { lastWindow = 0 }
 
@@ -90,7 +92,7 @@ final class Launcher: NSObject, NSWindowDelegate {
                               styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.level = .modalPanel; p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = true; p.isMovableByWindowBackground = true; p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]; p.animationBehavior = .utilityWindow
-        p.isReleasedWhenClosed = false; p.delegate = self; p.launcher = self; p.title = "Lanceur"
+        p.isReleasedWhenClosed = false; p.delegate = self; p.launcher = self; p.title = loc("Launcher")
         p.contentView = NSHostingView(rootView: LauncherView(catalog: catalog, open: { [unowned self] in open($0) }))
         panel?.orderOut(nil); panel = p
         if quiet || inputFile != nil { p.orderFrontRegardless() } else { p.makeKeyAndOrderFront(nil) }
@@ -147,24 +149,24 @@ private struct LauncherView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass").font(.system(size: 20, weight: .medium)).foregroundStyle(.secondary)
-                TextField(catalog.choosing ? "Quelles apps de \(host) dans Spotlight ?" : "Chercher une fenêtre ou une app de \(host)", text: $catalog.query).textFieldStyle(.plain).font(.system(size: 21)).focused($typing)
+                TextField(catalog.choosing ? loc("Which apps on \(host) should Spotlight show?") : loc("Search windows and apps on \(host)"), text: $catalog.query).textFieldStyle(.plain).font(.system(size: 21)).focused($typing)
                 if !catalog.choosing { HStack(spacing: 2) { ForEach(Mode.allCases, id: \.self, content: way) }.padding(3).background(Capsule().fill(.primary.opacity(0.07))) }
             }.padding(.horizontal, 22).frame(height: 62)
             Divider()
             if let s = catalog.status { message(s) }
-            else if windows.isEmpty && programs.isEmpty { message(catalog.query.isEmpty ? "Rien à afficher pour l'instant" : "Rien ne correspond à « \(catalog.query) »") }
+            else if windows.isEmpty && programs.isEmpty { message(catalog.query.isEmpty ? loc("Nothing to show yet") : loc("Nothing matches “\(catalog.query)”")) }
             else {
                 ScrollViewReader { scroll in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 8) {
                             if !windows.isEmpty {
-                                title("Fenêtres ouvertes")
+                                title(loc("Open Windows"))
                                 ScrollView(.horizontal) {
                                     LazyHStack(spacing: 4) { ForEach(Array(windows.enumerated()), id: \.element.id) { i, w in card(i, "\(w.id)") { window(w).frame(width: 164) } } }.frame(height: 160)
                                 }.scrollIndicators(.never)
                             }
                             if !programs.isEmpty {
-                                title(catalog.choosing ? "Coche celles que tu veux trouver avec Spotlight. Les autres s'ouvrent toujours depuis ce lanceur." : "Apps").padding(.top, windows.isEmpty ? 0 : 10)
+                                title(catalog.choosing ? loc("Select the ones Spotlight should find. The others still open from this launcher.") : "Apps").padding(.top, windows.isEmpty ? 0 : 10)
                                 grid(Catalog.appColumns, 4) { ForEach(Array(programs.enumerated()), id: \.element.id) { i, a in card(windows.count + i, a.id) { program(a) } } }
                             }
                         }.padding(18)
@@ -177,16 +179,16 @@ private struct LauncherView: View {
             Divider()
             HStack(spacing: 16) {
                 if catalog.choosing {
-                    hint("↩", "cocher ou décocher"); hint("esc", "terminé")
+                    hint("↩", loc("select or deselect")); hint("esc", loc("done"))
                     Spacer()
-                    Text(catalog.chosen.isEmpty ? "Aucune app" : catalog.chosen.count == 1 ? "1 app" : "\(catalog.chosen.count) apps").foregroundStyle(.secondary)
-                    Button("Terminé") { catalog.choosing = false }.buttonStyle(.plain).fontWeight(.semibold).focusable(false)
+                    Text(catalog.chosen.isEmpty ? loc("No app") : catalog.chosen.count == 1 ? "1 app" : "\(catalog.chosen.count) apps").foregroundStyle(.secondary)
+                    Button(loc("Done")) { catalog.choosing = false }.buttonStyle(.plain).fontWeight(.semibold).focusable(false)
                 } else {
-                    hint("↩", "ouvrir"); hint("⌥↩", "nouvelle fenêtre"); hint("esc", "fermer")
+                    hint("↩", loc("open")); hint("⌥↩", loc("new window")); hint("esc", loc("close"))
                     Spacer()
-                    Button { catalog.choosing = true } label: { Label("Apps dans Spotlight…", systemImage: "checklist").foregroundStyle(.secondary) }.buttonStyle(.plain).focusable(false)
+                    Button { catalog.choosing = true } label: { Label(loc("Apps in Spotlight…"), systemImage: "checklist").foregroundStyle(.secondary) }.buttonStyle(.plain).focusable(false)
                     Button { catalog.recording.toggle() } label: {
-                        if catalog.recording { Text("Tape le nouveau raccourci…").foregroundStyle(.orange) } else { hint(catalog.shortcut, "changer le raccourci") }
+                        if catalog.recording { Text(loc("Type the new shortcut…")).foregroundStyle(.orange) } else { hint(catalog.shortcut, loc("change the shortcut")) }
                     }.buttonStyle(.plain).focusable(false)
                 }
             }.font(.system(size: 11)).padding(.horizontal, 22).frame(height: 34)
@@ -228,7 +230,7 @@ private struct LauncherView: View {
             .overlay(alignment: .bottomTrailing) { if catalog.previews[w.id] != nil { icon(w.appId, 30).offset(x: 4, y: 6) } }
             VStack(spacing: 1) {
                 Text(w.shortTitle).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                Text(w.minimized ? "\(w.app), réduite" : w.app).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                Text(w.minimized ? loc("\(w.app), minimized") : w.app).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
             }
         }.help(w.title)
     }
@@ -241,7 +243,7 @@ private struct LauncherView: View {
             Text(a.name).font(.system(size: 11.5)).lineLimit(2).multilineTextAlignment(.center).frame(height: 30, alignment: .top)
         }
         .help(a.name).accessibilityAddTraits(catalog.choosing && on ? .isSelected : [])
-        .contextMenu { Button(on ? "Retirer de Spotlight" : "Mettre dans Spotlight") { catalog.toggle(a) } }
+        .contextMenu { Button(on ? loc("Remove from Spotlight") : loc("Add to Spotlight")) { catalog.toggle(a) } }
     }
     @ViewBuilder private func icon(_ id: String, _ s: CGFloat) -> some View {
         if let i = catalog.icons[id] { Image(nsImage: i).resizable().interpolation(.high).frame(width: s, height: s) }
@@ -293,7 +295,7 @@ enum HotKey {
         UserDefaults.standard.set(Int(c), forKey: "launcher.key"); UserDefaults.standard.set(Int(m), forKey: "launcher.mods"); return true
     }
     static var text: String {
-        let named = [kVK_Space: "Espace", kVK_Return: "↩", kVK_Tab: "⇥", kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓"]
+        let named = [kVK_Space: loc("Space"), kVK_Return: "↩", kVK_Tab: "⇥", kVK_LeftArrow: "←", kVK_RightArrow: "→", kVK_UpArrow: "↑", kVK_DownArrow: "↓"]
         return [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")].filter { mods & UInt32($0.0) != 0 }.map(\.1).joined() + (named[Int(code)] ?? UCKey.char(UInt16(code))?.uppercased() ?? "?")
     }
 }

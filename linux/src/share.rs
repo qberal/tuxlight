@@ -957,9 +957,11 @@ pub fn serve(socket: &str, folder: Option<&str>) -> io::Result<()> {
     thread::spawn(move || for s in l.incoming().flatten() {
         thread::spawn(move || if let Err(e) = share.talk(s) && e.kind() != io::ErrorKind::UnexpectedEof { log!("files: {e}") });
     });
+    let mine = fs::symlink_metadata(socket).map(|m| (m.ino(), m.ctime_nsec())).ok();
     println!("ready");
     let _ = io::copy(&mut io::stdin(), &mut io::sink()); // the Mac hung up
-    let _ = fs::remove_file(socket);
+    // SSH may notice it hours later: the place then belongs to a newer one.
+    if fs::symlink_metadata(socket).map(|m| (m.ino(), m.ctime_nsec())).ok() == mine { let _ = fs::remove_file(socket); }
     Ok(())
 }
 

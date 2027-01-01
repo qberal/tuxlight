@@ -25,12 +25,12 @@ enum Signal: String {
 enum Mode: String, CaseIterable {
     case windows, desktop, both
 
-    var name: String { switch self { case .windows: "Fenêtres"; case .desktop: "Bureau"; case .both: "Hybride" } }
+    var name: String { switch self { case .windows: loc("Windows"); case .desktop: loc("Desktop"); case .both: loc("Hybrid") } }
     var hint: String {
         switch self {
-        case .windows: "Chaque fenêtre de \(host) est une fenêtre du Mac"
-        case .desktop: "Tout le bureau de \(host) dans une fenêtre"
-        case .both: "Le bureau dans une fenêtre, ses apps dans le Dock"
+        case .windows: loc("Every window on \(host) is a Mac window")
+        case .desktop: loc("The whole desktop of \(host) in one window")
+        case .both: loc("The desktop in a window, its apps in the Dock")
         }
     }
     var symbol: String { switch self { case .windows: "macwindow.on.rectangle"; case .desktop: "display"; case .both: "dock.rectangle" } }
@@ -43,7 +43,7 @@ enum Mode: String, CaseIterable {
 
     static func items(_ now: Mode, _ target: AnyObject, _ action: Selector) -> [NSMenuItem] {
         allCases.map { m in
-            let i = NSMenuItem(title: "Mode \(m.name)", action: action, keyEquivalent: "")
+            let i = NSMenuItem(title: loc("\(m.name) Mode"), action: action, keyEquivalent: "")
             i.target = target; i.representedObject = m.rawValue; i.state = m == now ? .on : .off; i.toolTip = m.hint
             i.show(NSImage(systemSymbolName: m.symbol, accessibilityDescription: nil)); return i
         }
@@ -60,8 +60,8 @@ final class Stub: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let main = NSMenu(), i = NSMenuItem(), m = NSMenu(title: name); i.submenu = m; main.addItem(i); NSApp.mainMenu = main
-        m.addItem(withTitle: "Masquer \(name)", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        m.addItem(withTitle: "Quitter \(name)", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        m.addItem(withTitle: loc("Hide \(name)"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        m.addItem(withTitle: loc("Quit \(name)"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         Signal.leave.hear { [unowned self] in if $0 == program { leave() } }
         Mode.heard { [unowned self] in if $0 != .both { leave() } }
         if !CommandLine.arguments.contains("--silent") { bring() }   // opened by hand

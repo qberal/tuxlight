@@ -13,6 +13,7 @@ It is not remote desktop software: there is no picture of a desktop to look at (
 - **Windows**: title bar, traffic lights, shadow, full screen, tiling: all macOS. The buttons GNOME would draw are hidden while a Mac is there.
 - **Menus and dialogs**: read through the accessibility interface of Linux and shown as Mac menus and sheets. What a program does not describe is shown as its own picture.
 - **Dock and launcher**: ⌃⌥L opens a launcher with the open windows and all the programs of the PC. Each program has its own small Mac app, with a penguin on its icon. Spotlight only sees those you choose.
+- **Actions in Spotlight** (macOS 26 or later), Shortcuts and Siri: “Open Linux App”, “Go to Linux Window”, “Open Linux File”, which finds any file of the PC by its name, “Open Mac File on Linux” and “Change Linux Mode”. Type the action, then a few letters of what you want. They need a build signed with an Apple certificate, see below.
 - **Files**: the home folder of the PC is in the Finder. A PDF opened on the PC opens in Preview, and saving it saves it on the PC. You choose per type and per program.
 - **Drag and drop**, both ways, between Mac apps, Linux apps and the Finder.
 - **Clipboard**: text, formatting, pictures and files. What a password manager marks as secret stays where it is.
@@ -42,23 +43,29 @@ Medians in Edge, a browser on the PC. Only the first line is a real network; the
 ## What it needs
 
 - **Mac**: Apple silicon, macOS 15 or later.
-- **PC**: GNOME 46 to 49 on Wayland with a session open, PipeWire, and a GPU that encodes HEVC through VA-API.
-- **Between them**: `ssh <pc>` that works with a key. For a PC that is not on the same network, open UDP 47800 to 47899 as well; without them everything goes through SSH, which is fine until packets are lost.
+- **PC**: x86-64, GNOME 46 to 49 on Wayland with a session open, PipeWire, and a GPU that encodes HEVC through VA-API. A machine without a graphical session or without such a GPU, like most rented servers, will not do. A PC with no monitor plugged in has not been tried.
+- **Between them**: SSH. For a PC that is not on the same network, open UDP 47800 to 47899 as well; without them everything goes through SSH, which is fine until packets are lost.
 - **To build from the sources**: [Rust](https://rustup.rs) 1.88 or later on both sides, and the Xcode command line tools.
 - **The same keyboard layout** on both sides: keys are sent by their place.
 
-It was written for, and has only been tried on, **one pair of machines**: an M3 Pro on macOS 27 and a PC with Intel graphics on Ubuntu 24.04 (GNOME 46). Other GPUs and newer versions of GNOME are untested. **The Mac app speaks French only**, for now.
+It was written for, and has only been tried on, **one pair of machines**: an M3 Pro on macOS 27 and a PC with Intel graphics on Ubuntu 24.04 (GNOME 46). Other GPUs and newer versions of GNOME are untested. The app speaks English and French; it follows the Mac, or Settings > General > Language.
 
 ## Install
 
-Ready to use, for Ubuntu 24.04 on the PC. In the Terminal of the Mac:
+Everything is done from the Mac. In its Terminal:
 
     curl -L https://github.com/qberal/tuxlight/releases/latest/download/tuxlight.tar.gz | tar xz
-    ./tuxlight/install.sh <pc>        # the name you give to ssh
+    ./tuxlight/install.sh
 
-If the PC lacks a library, the installer says which package brings it. Take the archive with `curl` rather than with a browser: the app is signed locally, not notarized, and macOS blocks what a browser brought.
+The app opens and shows the PCs of the network and those of your `~/.ssh/config`. Pick one, or type an address, a name and a password. It then puts its own SSH key there, sends the PC side, asks for the administrator's password only if a library is missing, and starts. There is nothing to type on the PC, which only needs an SSH server (`sudo apt install openssh-server`) and an open GNOME session. The passwords are used once and written nowhere. The signature of a PC seen for the first time is accepted as it is, like answering yes to `ssh`: do it on a network you trust.
 
-For any other distribution, from the sources. On the PC (Ubuntu, Debian):
+Later versions of the app bring the PC up to date by themselves. “Remove…” in the settings gives the PC back as it was; `./tuxlight/install.sh --uninstall` does the same and removes the app from the Mac.
+
+- Take the archive with `curl` rather than with a browser: the app is signed locally, not notarized, and macOS blocks what a browser brought.
+- What is installed: `Tuxlight.app` in `~/Applications`, opened at login if you want; on the PC one program in `~/.local/bin`, one GNOME extension and one line in `~/.ssh/authorized_keys`. The extension is loaded without logging out, as soon as nobody touches the keyboard and the mouse of the PC for 4 s. Nothing runs as root on either side.
+- macOS asks for the local network, the microphone and notifications the first time.
+
+The program for the PC that comes with the app is made for Ubuntu 24.04. For another distribution, build from the sources. On the PC (Ubuntu, Debian):
 
     sudo apt install build-essential pkg-config libclang-dev libpipewire-0.3-dev libva-dev \
       libavcodec-dev libavutil-dev libgbm-dev libegl-dev libgles-dev libopus-dev
@@ -66,17 +73,13 @@ For any other distribution, from the sources. On the PC (Ubuntu, Debian):
 and on the Mac:
 
     git clone https://github.com/qberal/tuxlight && cd tuxlight
-    ./install.sh <pc>
+    ./install.sh <pc>        # the name you give to ssh, with a key
 
-`./install.sh --uninstall` takes everything away, on both sides.
-
-The installer puts `Tuxlight.app` in `~/Applications` and opens it at login, and on the PC one program in `~/.local/bin` and one GNOME extension. The extension is loaded without logging out, as soon as nobody touches the keyboard and the mouse of the PC for 4 s. Nothing runs as root on either side.
-
-macOS asks for the local network, the microphone and notifications the first time.
+macOS only runs the actions of Spotlight for an app that a team of Apple signed, which the archive is not. A build from the sources has them when the keychain holds an “Apple Development” certificate. The free one will do: Xcode > Settings > Accounts, your Apple account, Manage Certificates, +. It is good for a year.
 
 ## Good to know
 
-- While a Mac is connected, **the screen of the PC is off**: GNOME draws on a virtual one with the density of the Mac's, so that text is sharp. It comes back 10 minutes after the Mac has left. « Réglages > Netteté Retina » turns this off.
+- While a Mac is connected, **the screen of the PC is off**: GNOME draws on a virtual one with the density of the Mac's, so that text is sharp. It comes back 10 minutes after the Mac has left. “Retina sharpness” in Settings > Windows and Desktop turns this off.
 - Launchers of Chromium browsers and of a few Electron apps get a flag on the PC so that they describe their menus. Uninstalling removes it.
 - ⌘Q closes a program on the Mac only; ⌥⌘Q closes it on the PC too.
 - The camera stays the PC's.

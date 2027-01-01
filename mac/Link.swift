@@ -20,11 +20,11 @@ final class Link {
         try? FileManager.default.createDirectory(atPath: (socket as NSString).deletingLastPathComponent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         guard master?.isRunning != true else { return }
         if FileManager.default.fileExists(atPath: socket) {   // left by a previous run: close it properly
-            let q = Process(); q.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); q.arguments = ["-S", socket, "-O", "exit", host]; q.standardError = FileHandle.nullDevice; q.standardOutput = FileHandle.nullDevice
+            let q = Process(); q.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); q.arguments = SSH.base + ["-S", socket, "-O", "exit", host]; q.standardError = FileHandle.nullDevice; q.standardOutput = FileHandle.nullDevice
             try? q.run(); q.waitUntilExit(); try? FileManager.default.removeItem(atPath: socket)
         }
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        p.arguments = ["-M", "-N", "-T", "-S", socket] + options + [host]; p.standardInput = FileHandle.nullDevice
+        p.arguments = SSH.base + ["-M", "-N", "-T", "-S", socket] + options + [host]; p.standardInput = FileHandle.nullDevice
         p.terminationHandler = { [from = Date()] _ in DispatchQueue.main.asyncAfter(deadline: .now() + (keeps && from.timeIntervalSinceNow < -10 ? 0 : 2)) { holdMaster() } }   // at once if it had worked
         do { try p.run(); master = p } catch { log("ssh: \(error)") }
     }
@@ -111,7 +111,7 @@ final class Link {
 
     /// The name SSH uses for the PC, if it goes straight there.
     private static let name: String? = {
-        let p = Process(), o = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); p.arguments = ["-G", host]; p.standardOutput = o; p.standardError = FileHandle.nullDevice
+        let p = Process(), o = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); p.arguments = SSH.base + ["-G", host]; p.standardOutput = o; p.standardError = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return nil }
         let t = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").map { $0.split(separator: " ", maxSplits: 1).map(String.init) }
         func of(_ k: String) -> String? { t.first { $0.count == 2 && $0[0] == k }?[1] }
@@ -123,7 +123,7 @@ final class Link {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         // One shared connection for every app of the PC, held by Tuxlight itself: one login, one Local Network permission.
         let shared = FileManager.default.fileExists(atPath: Link.socket)
-        p.arguments = ["-T", "-S", shared ? Link.socket : "none", "-o", "ControlMaster=no"] + Link.options + [host, remoteCommand]
+        p.arguments = SSH.base + ["-T", "-S", shared ? Link.socket : "none", "-o", "ControlMaster=no"] + Link.options + [host, remoteCommand]
         p.standardInput = i; p.standardOutput = o
         if let e = pcJournal() { p.standardError = e }
         do { try p.run() } catch { log("ssh: \(error)"); DispatchQueue.main.async { self.onClose?() }; return }
@@ -224,7 +224,7 @@ final class Link {
         guard shares, FileManager.default.fileExists(atPath: socket) else { return }
         let f = Darwin.open(answer, O_RDWR | O_CREAT | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600); guard f >= 0 else { return }
         let q = Process(), e = Pipe(); q.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        q.arguments = ["-T", "-n", "-S", socket, "-o", "ControlMaster=no", "-o", "ProxyCommand=false", "-o", "LogLevel=ERROR"] + options + [host, "true"]; q.standardOutput = FileHandle.nullDevice; q.standardError = e
+        q.arguments = SSH.base + ["-T", "-n", "-S", socket, "-o", "ControlMaster=no", "-o", "ProxyCommand=false", "-o", "LogLevel=ERROR"] + options + [host, "true"]; q.standardOutput = FileHandle.nullDevice; q.standardError = e
         q.terminationHandler = { q in
             // 255 is SSH itself, anything else what the PC made of it. Refused: more programs than one connection takes, but the PC said so.
             if q.terminationReason == .exit && q.terminationStatus != 255 || String(decoding: e.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).contains("refused by peer") { pwrite(f, "1", 1, 0) }

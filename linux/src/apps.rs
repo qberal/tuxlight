@@ -4,6 +4,19 @@ use std::{collections::BTreeSet, fs, path::{Path, PathBuf}, process::Command};
 
 pub fn home() -> PathBuf { std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default() }
 
+/// The language of the session, as launchers write it: "fr_FR"; empty when nobody says. SSH may bring that of the Mac, so the session goes first.
+pub fn language() -> &'static str {
+    static L: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let session = Command::new("systemctl").args(["--user", "show-environment"]).stdin(std::process::Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        let names = ["LC_ALL", "LC_MESSAGES", "LANG"];
+        let there = names.iter().find_map(|n| session.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix('=').map(str::to_string)).filter(|v| !v.is_empty()));
+        there.or_else(|| names.iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()))).unwrap_or_default().split(['.', '@']).next().unwrap_or_default().to_string()
+    });
+    &L
+}
+/// What people read on the PC, in the two languages of Tuxlight.
+pub fn say(english: &'static str, french: &'static str) -> &'static str { if language().starts_with("fr") { french } else { english } }
+
 /// A GNOME setting, without its quotes.
 pub fn setting(schema: &str, key: &str) -> Option<String> {
     let o = Command::new("gsettings").args(["get", schema, key]).output().ok().filter(|o| o.status.success())?;
@@ -62,7 +75,8 @@ fn icon_file(name: &str, theme: &str) -> Option<PathBuf> {
 pub fn icon(app: &str, size: u32, theme: &str) -> (Option<String>, Option<Vec<u8>>) {
     let Some(get) = entry(app) else { return (None, None) };
     let png = icon_file(&get("Icon").unwrap_or_default(), theme).and_then(|p| draw(&p, size));
-    (get("Name[fr]").or_else(|| get("Name")), png)
+    let l = language();
+    (get(&format!("Name[{l}]")).or_else(|| get(&format!("Name[{}]", l.split('_').next()?))).or_else(|| get("Name")), png)
 }
 
 fn draw(path: &Path, size: u32) -> Option<Vec<u8>> {

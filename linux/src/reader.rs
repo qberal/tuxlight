@@ -536,6 +536,9 @@ impl Reader {
         } else if has("openThere") {
             let paths: Vec<String> = list("openThere").iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
             std::thread::spawn(move || crate::open::there(&paths));
+        } else if has("find") {
+            let (t, k) = (text("find"), number("key"));
+            std::thread::spawn(move || say_later(json!({"found": k, "files": crate::find::find(&t)})));
         } else if has("clipboard") { self.shell::<()>("SetClipboard", &(text("mime"), text("clipboard"))).await;
         } else if has("type") {
             crate::clipboard::typing_starts();

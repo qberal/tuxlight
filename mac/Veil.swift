@@ -4,7 +4,7 @@ import AppKit
 final class Veil: NSView {
     enum Look { case opening, away }   // instead of the picture; over the last one, which stays
     private let icon = NSImageView(), wheel = NSProgressIndicator(), label = NSTextField(labelWithString: ""), pill = NSVisualEffectView()
-    private let button = NSButton(title: "Réessayer", target: nil, action: nil)
+    private let button = NSButton(title: loc("Try Again"), target: nil, action: nil)
     private(set) var look = Look.opening
     var onRetry: (() -> Void)?
 

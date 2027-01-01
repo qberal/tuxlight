@@ -13,6 +13,6 @@ echo "== clic sur l'icone d'Edge, comme dans le Dock"; open -g -a "$HOME/Library
 echo "== quitter l'icone de l'editeur"; E=$(ls -d "$HOME/Library/Caches/Tuxlight/apps.essai.noindex/"*diteur*.app); swift - "$E" <<<'import AppKit; for a in NSWorkspace.shared.runningApplications where a.bundleURL?.path == CommandLine.arguments[1] { a.terminate() }'; sleep 1; tests/pc.sh 'pgrep -fc "gnome-text-editor --standalone"'; apps
 step "retour aux fenetres : Edge revient" "mode windows" 6
 step "bureau encore" "mode desktop" 5
-echo "== le bureau se ferme"; kill $(apps | grep "Bureau" | cut -d' ' -f1); sleep 1.5; apps; pc; grep "mode:" out/last/mac.log
+echo "== le bureau se ferme"; kill $(apps | grep -E "Bureau|Desktop" | cut -d' ' -f1); sleep 1.5; apps; pc; grep "mode:" out/last/mac.log
 mkdir -p out/last/shots; M=$(cat out/last/mac.pid); echo launcher >> out/last/input; sleep 1.5; out/winshot $M out/last/shots >/dev/null
 for p in $(apps | cut -d' ' -f1); do kill $p; done

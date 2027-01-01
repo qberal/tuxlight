@@ -15,7 +15,9 @@ What the README does not say: how it is put together, and what cost hours to fin
   - `share`: an NFS 3 server for the home folder, on a private socket that SSH carries and that the `mount_nfs` of macOS mounts without special rights. `mic`: virtual microphone. `notify`: notifications read on the bus.
   - `reader`: menus and dialogs through AT-SPI. `sound`: virtual speaker. `apps`: icons and launchers.
 - `linux/tuxlight@qberal.github.io`: the GNOME extension, in JavaScript because GNOME takes nothing else. It lists, activates, closes, resizes and photographs windows; it stops their animations and puts their buttons on the left during a connection.
-- `mac/*.swift`: `Controller` (messages, keyboard, menu bar), `Launcher`, `View` (picture, mouse, files: the common base), `Mirror` (a window), `Veil` (what it says without a picture), `Desktop`, `Modes` (the three modes, the icons of the hybrid one), `Drags` (both ways, copies), `Openers` (where files open), `Clipboard`, `Files`, `Microphone`, `Notes` (notifications), `Menus`, `Dialogs`, `Sound`, `Bundles` (an app per program), `Art` (penguin and icons), `Link` (SSH and UDP).
+- `mac/*.swift`: `Controller` (messages, keyboard, menu bar), `Launcher`, `View` (picture, mouse, files: the common base), `Mirror` (a window), `Veil` (what it says without a picture), `Desktop`, `Modes` (the three modes, the icons of the hybrid one), `Drags` (both ways, copies), `Openers` (where files open), `Clipboard`, `Files`, `Microphone`, `Notes` (notifications), `Menus`, `Dialogs`, `Sound`, `Bundles` (an app per program), `Art` (penguin and icons), `Link` (SSH and UDP), `Setup` (finds a PC, installs, updates and removes its side), `Welcome` (the first window), `Settings`.
+- `mac/*.lproj`: the languages. A text people read is `loc("…")` in English; its translation is under the same key. For a new language: a folder like `fr.lproj`, and its name in `Language.all`. The journal stays in English, and what the PC shows (`apps::say`) is in the language of its session.
+- `mac/icon/`: the icon, a Liquid Glass document of Icon Composer. `make.sh` compiles it, the result is kept so that building needs no Xcode.
 
 ## The network
 
@@ -77,6 +79,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - Edge and GTK enlarge their window before drawing in it: the new part is transparent, hence black in the video. `Mirror.unfinished` puts these pictures aside.
 - A native PipeWire player only tells its process through its connection (`pipewire.sec.pid`), not through its stream.
 - Scrolling: the Mac sends pixels, the host converts by toolkit (Chromium 12, GTK 3 7, GTK 4 2.5).
+- Finding a file (`linux/src/find.rs`): GNOME's own index may be off, and only covers a few folders. Ours is a list of names in memory, made at the first search and forgotten after ten minutes without one: the folders are read eight at a time, and the names lie in one piece of memory, so that a word is looked for in all of them at once. Mounted folders, hidden ones, what programs make for themselves and folders of more than 4,000 files are left out.
 
 ## Drag and drop
 
@@ -96,6 +99,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 
 ## macOS
 
+- `Bundle.main.object(forInfoDictionaryKey:)` settles the language of the process for good; `infoDictionary` does not. The small apps take the language chosen for Tuxlight, so nothing may call the first before `Language.follow()`.
 - `NSMenu.popUp` and `runModal` must not start from a `DispatchQueue.main` block, the queue stays blocked. Use `RunLoop.main.perform`.
 - macOS 27 hides the pictures of menus without `preferredImageVisibility = .visible`.
 - AppKit puts the traffic lights back when it likes: `Mirror.barMoved` adjusts them.
@@ -109,6 +113,8 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - An empty `T` from the Mac means "I copied something that I keep": without it, copying the same thing again on the PC would not leave.
 - The mounted folder: the kernel of the Mac asks questions as root; always answer the same owner, otherwise every extended attribute is refused. sshfs over fuse-t loses accented names and misses deletions.
 - `rm -rf` on a folder that contains a mount would erase the files of the PC: always `rm -x`, and `rmdir` for the mount point.
+- Actions of Spotlight (`mac/Actions.swift`): Spotlight shows an App Intent when its summary names everything it needs that has no default. There is no Xcode project, so `build.sh` asks swiftc for the constant values and runs `appintentsmetadataprocessor` itself. Two locks: `linkd` skips an app that LaunchServices has not marked as trusted, until it is opened once (`is not trusted for binding`), and refuses to run the actions of one without a Team ID (`Unable to get teamId`), which an ad hoc or self-made signature never has. An app that shows actions that fail is worse than one without: no certificate, no `Metadata.appintents`. The small apps have none, or each action would be there once per program.
+- The archive of a release is always signed ad hoc: a certificate of Apple carries the name or the address of its owner.
 - An SSH key kept in the Secure Enclave may refuse to sign while the Mac is locked: `Files` tries again less and less often.
 - Signed locally, the app may be asked for the microphone again after an update.
 - Do not start a second copy without `--channel`: both would fight for the same connection.

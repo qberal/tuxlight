@@ -1,0 +1,2 @@
+"NSLocalNetworkUsageDescription" = "Tuxlight se connecte à ton PC Linux pour afficher ses fenêtres.";
+"NSMicrophoneUsageDescription" = "Pour que les apps de ton PC Linux (Teams, par exemple) t’entendent. Le micro ne s’ouvre que lorsqu’une d’elles enregistre.";
