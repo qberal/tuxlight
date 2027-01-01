@@ -44,9 +44,9 @@ mod role {
 #[derive(Clone, Copy)]
 enum Is { Checked = 4, Enabled = 8, Expandable = 9, Sensitive = 24, Showing = 25, Visible = 30, Default = 39, Checkable = 41, HasPopup = 42 }
 
-struct Node { at: Ref, role: u32, state: u64, kids: Vec<usize>, name: String, rect: Option<(i32, i32, i32, i32)>, actions: Vec<(String, String, String)>, parent: Option<usize> }
+struct Node { at: Ref, role: u32, state: u64, kids: Vec<usize>, name: String, rect: Option<(i32, i32, i32, i32)>, keys: Option<String>, parent: Option<usize> }
 impl Node {
-    fn new(at: Ref, parent: Option<usize>) -> Node { Node { at, role: 0, state: 0, kids: vec![], name: String::new(), rect: None, actions: vec![], parent } }
+    fn new(at: Ref, parent: Option<usize>) -> Node { Node { at, role: 0, state: 0, kids: vec![], name: String::new(), rect: None, keys: None, parent } }
     fn has(&self, i: Is) -> bool { self.state >> i as u32 & 1 == 1 }
 }
 /// Every node of a tree; the first one is its root.
@@ -171,7 +171,7 @@ impl Reader {
         k
     }
 
-    /// The tree below something, level by level, only what is showing; then names, places and actions of what matters.
+    /// The tree below something, level by level, only what is showing; then names, places and keys of what matters.
     async fn read(&self, at: &Ref, depth: usize, limit: usize) -> Tree {
         let mut t = vec![Node::new(at.clone(), None)];
         let mut level = vec![0];
@@ -193,8 +193,9 @@ impl Reader {
             if level.is_empty() || t.len() >= limit { break; }
         }
         let keep: Vec<usize> = (0..t.len()).filter(|n| { let r = t[*n].role; role::ITEMS.contains(&r) || role::BUTTONS.contains(&r) || role::DETAILED.contains(&r) }).collect();
-        let told = join_all(keep.iter().map(|n| { let r = &t[*n].at; async move { tokio::join!(self.name(r), self.ask_for::<((i32, i32, i32, i32),)>(700, r, "org.a11y.atspi.Component", "GetExtents", &(1u32,)), self.ask::<Vec<(String, String, String)>>(r, ACTION, "GetActions")) } })).await;
-        for (n, (name, rect, actions)) in keep.into_iter().zip(told) { (t[n].name, t[n].rect, t[n].actions) = (name, rect.map(|r| r.0), actions.unwrap_or_default()); }
+        // Never "GetActions": Firefox quits on it. It keeps its answers in one place, and that question makes it give three at a time.
+        let told = join_all(keep.iter().map(|n| { let r = &t[*n].at; async move { tokio::join!(self.name(r), self.ask_for::<((i32, i32, i32, i32),)>(700, r, "org.a11y.atspi.Component", "GetExtents", &(1u32,)), self.ask_for::<String>(700, r, ACTION, "GetKeyBinding", &(0i32,))) } })).await;
+        for (n, (name, rect, keys)) in keep.into_iter().zip(told) { (t[n].name, t[n].rect, t[n].keys) = (name, rect.map(|r| r.0), keys); }
         Tree(t)
     }
 
@@ -206,13 +207,13 @@ impl Reader {
         let mut todo = vec![0];
         while let Some(i) = todo.pop() {
             let n = &t.0[i];
-            let nameless = n.role == role::MENU && n.name.is_empty() && !n.kids.is_empty() && n.actions.is_empty();
+            let nameless = n.role == role::MENU && n.name.is_empty() && !n.kids.is_empty() && n.keys.is_none();
             if i != 0 && role::ITEMS.contains(&n.role) && !nameless {
                 if !(n.has(Is::Visible) && (n.has(Is::Showing) || n.rect.is_none_or(|r| r.2 > 0))) { continue; }
                 let (mut text, mut accel) = (n.name.clone(), String::new());
                 if let Some(m) = self.accel.captures(&n.name) { accel = m[1].to_string(); text = n.name[..m.get(0).unwrap().start()].trim().to_string(); }
                 // GTK: "mnemonic;;accelerator"
-                if accel.is_empty() && let Some(a) = n.actions.iter().find(|a| a.2.matches(';').count() >= 2) { accel = a.2.rsplit(';').next().unwrap_or("").to_string(); }
+                if accel.is_empty() && let Some(k) = n.keys.as_ref().filter(|k| k.matches(';').count() >= 2) { accel = k.rsplit(';').next().unwrap_or("").to_string(); }
                 let said = Some(text).filter(|t| !t.is_empty());
                 out.push(json!({"key": self.handle(&n.at), "text": said, "accel": accel,
                     "on": n.has(Is::Sensitive) || n.has(Is::Enabled) && n.role != role::MENU_ITEM, "sub": n.has(Is::HasPopup) || n.has(Is::Expandable) || n.role == role::MENU,
@@ -486,6 +487,9 @@ impl Reader {
             self.st.borrow_mut().expanding = Some((k, Instant::now()));
             self.act(k).await;
             sleep(Duration::from_millis(260)).await; // GTK 4 slides its submenus into the same window
+            // An entry that is a menu itself (GTK 3, Firefox) opens a window of its own, in Firefox often later than this: popup() answers then.
+            let entry = self.st.borrow().handles.get(&k).cloned();
+            if let Some(r) = entry && self.role(&r).await == role::MENU { return; }
             let same = { let mut s = self.st.borrow_mut(); let m = s.owner.get(&menu).cloned().filter(|_| s.expanding.is_some_and(|e| e.0 == k)); if m.is_some() { s.expanding = None; } m };
             if let Some(m) = same { self.read_menu(menu, &m, Instant::now(), false, Some(k)).await; }
         } else if has("answer") {
