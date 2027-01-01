@@ -112,12 +112,17 @@ class RemoteView: NSView, NSTextInputClient {
     // MARK: Nobody sees it
 
     private var showing: UInt32 = 0, told: UInt32 = 0, unseen: TimeInterval?   // the stream of the last picture; the one the PC spares; since when
-    /// A picture a second is enough when nobody sees it.
+    /// Five pictures a second are enough when nobody sees it.
     var spares: Bool { showing == sid }
+    /// macOS can go on calling a window hidden that is in full view, after a display slept or a full screen: the mouse would hit it.
+    private var inSight: Bool {
+        let f = window_.frame
+        return [0.25, 0.5, 0.75].contains { NSWindow.windowNumber(at: NSPoint(x: f.minX + f.width * $0, y: f.minY + f.height * $0), belowWindowWithWindowNumber: 0) == window_.windowNumber }
+    }
     /// Every second, and when macOS says so. Covered, in the Dock, on another Space: after a moment the PC is told. In sight again: at once.
     @objc func look() {
         let now = ProcessInfo.processInfo.systemUptime
-        if quiet || window_.occlusionState.contains(.visible) || filmed() {
+        if quiet || window_.occlusionState.contains(.visible) || !(shared.object(forKey: "spare") as? Bool ?? true) || filmed() || inSight {
             unseen = nil; if told == sid { told = 0; app.link.send("n", sid) { $0.put(UInt8(0)) } }
         } else if let t = unseen {
             if told != sid, now - t > 1, spares { told = sid; app.link.send("n", sid) { $0.put(UInt8(1)) } }

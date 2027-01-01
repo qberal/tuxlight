@@ -230,8 +230,9 @@ impl Stream {
     }
 }
 
-/// Between two pictures of a window nobody sees: not none, the Dock and Mission Control may show it small.
-const HIDDEN: std::time::Duration = std::time::Duration::from_secs(1);
+/// Between two pictures of a window nobody sees: not none, the Dock, Mission Control or a call may show it, and the Mac may be wrong.
+/// Less often gains little: the encoder does not recognise what has moved that far, and `Fine` forgets what a picture weighs.
+const HIDDEN: std::time::Duration = std::time::Duration::from_millis(200);
 const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
 const MAKING: std::time::Duration = std::time::Duration::from_millis(15);
 
