@@ -87,7 +87,8 @@ impl Slow {
         if let Some(a) = away { (self.away, self.told, self.known) = (a as f64, now, self.sent); self.look(now, queue.is_some() && self.speed > 0., blind); }
         let limit = match queue {
             None if near || blind || now < self.free => { (self.room, self.gave) = (0., now); f64::INFINITY }
-            None => { (self.room, self.gave) = (0., now); (self.speed * SECOND as f64).max(128e3) * if now < self.until { 4. } else { 1. } }   // next to somebody else's it takes long to arrive
+            // Next to somebody else's it takes long to arrive. To see whether there is one, two seconds of the line will do.
+            None => { (self.room, self.gave) = (0., now); let line = self.speed * SECOND as f64; if now >= self.until { line.max(128e3) } else if self.until - now > 5 * SECOND { line.max(128e3) * 4. } else { line.max(self.knew * SECOND as f64) * 2. } }
             Some(_) if self.speed == 0. => 0.,   // its socket was full all the time: once it is not, we know
             Some(q) => { self.steer(now, q); self.room.max(3000.) }
         };
@@ -132,7 +133,7 @@ impl Slow {
         self.knew = self.knew.max(self.speed);
         if gives { self.held = now; }
         if self.tested > 0. && now + SECOND / 2 > self.until {
-            if self.long > self.tested * 1.7 { self.until = now + 60 * SECOND; } else { self.sure = now + 60 * SECOND; }   // it asks for 0.6 of the speed: 1 / 0.6
+            if self.long > self.tested * 1.7 { self.until = now + 60 * SECOND; } else { (self.sure, self.calm.1) = (now + 60 * SECOND, 0); }   // it asks for 0.6 of the speed: 1 / 0.6
             self.tested = 0.;
         }
         if now < self.until || now - self.began < 5 * SECOND { (self.knew, self.owed) = (self.speed, 0.); return; }
@@ -160,7 +161,7 @@ impl Slow {
         if got > 0. && ((now - self.tried) as f64) < (way + all) * 1000. + 0.8e6 { return; }   // it has not arrived yet
         // Much more of it, and somebody else's queue may have changed by as much.
         if got > 0. && self.got > got * 1.2 && all < self.most * 1.2 + if self.got > got * 1.5 { 55. } else { 15. } {
-            (self.calm, self.takes) = ((waited, now + 60 * SECOND), self.away / self.got / 1000.);
+            if !self.moves { (self.calm, self.takes) = ((waited, now + 60 * SECOND), self.away / self.got / 1000.); }   // pictures that stop leave more room, too
             (self.before, self.tried) = ((self.got.max(self.long), self.room, waited), now); self.room += self.room.min(self.got * 300e3); return;
         }
         if got > 0. { (self.room, self.before.0, self.since) = (room, 0., 0); }
@@ -255,7 +256,7 @@ mod tests {
             if ms % 250 == 0 { late.pop_front(); late.push_back(all * (1. - part) / rate + dice.roll() * l.jitter); }
             if ms % 1000 == 0 { let w = l.others + late.iter().copied().fold(f64::MAX, f64::min); heard = match said {
                 Said::Nothing => None,
-                Said::True => if w > 30. || heard.is_some() { Some((w, l.way, now, takes > 0. && l.video > 0.)) } else { None },
+                Said::True => if w > 30. || heard.is_some() { Some((w, l.way, now, l.video > 0. && (ms as f64) < (l.stop + 2.) * 1000.)) } else { None },
                 Said::Nonsense => if dice.roll() < 0.8 { Some((dice.roll().powi(4) * 2000., 1. + dice.roll().powi(3) * 400., now, dice.roll() < 0.3)) } else { None },
             }; }
         }
@@ -310,7 +311,7 @@ mod tests {
             }).collect();
             let slow = waits.iter().filter(|w| **w > 60.).count();
             println!("{name:10} after pictures: a key waits {:3.0} ms, over 60 in {slow} of 40", middle(&waits));
-            assert!(slow < 7, "{name}: {waits:?}");
+            assert!(slow < 2, "{name}: {waits:?}");
         }
     }
     /// Another copy fills the same socket all the time, so nobody can tell what has arrived: like any other copy, after one wait.
