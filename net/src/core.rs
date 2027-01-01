@@ -11,7 +11,7 @@
 use crate::{Us, pace::{Pace, Stamp}};
 use reed_solomon_simd as rs;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::{collections::{BTreeMap, HashMap, VecDeque}, io::Read};
 
 const MS: Us = 1000;
 /// Fits every network and every VPN.
@@ -71,6 +71,8 @@ impl Out {
         // `sent` may have been taken back, and then held by what was on its way (see `transmit`): never behind what has arrived.
         if let Some((_, b)) = self.acked.first().filter(|s| s.0 <= self.base) { self.sent = self.sent.max(b); }
         while let Some((a, b)) = self.acked.first().filter(|s| s.0 <= self.base) { self.acked.0.remove(&a); self.data.drain(..(b - self.base) as usize); self.base = b; }
+        // A large copy is not kept for ever; what comes 60 times a second does not grow again each time.
+        if self.data.is_empty() && self.data.capacity() > 1 << 20 { self.data = VecDeque::new(); }
     }
     fn gone(&mut self, a: u64, b: u64) {
         let mut s = Spans::default();
@@ -113,7 +115,9 @@ impl In {
         let n = u32::from_le_bytes(h[..4].try_into().unwrap()) as usize;
         if self.ready.len() < 9 + n { return None; }
         self.ready.drain(..9);
-        let body: Vec<u8> = self.ready.drain(..n).collect();
+        // Not one byte after the other: everybody waits meanwhile, 25 ms for 32 MB.
+        let mut body = vec![0; n];
+        self.ready.read_exact(&mut body).unwrap();
         if self.ready.is_empty() && self.ready.capacity() > 1 << 16 { self.ready = VecDeque::new(); }
         Some((h[4], u32::from_le_bytes(h[5..].try_into().unwrap()), body))
     }
@@ -187,6 +191,9 @@ impl Core {
             sent: VecDeque::new(), sent_from: 0, answered: None, asked: 0, tries: 0, spare_probe: if first { 1 } else { 0 }, spoke: 0, share: 0, goodbye: 0 }
     }
     pub fn is_up(&self) -> bool { self.up }
+    /// The bytes of the lanes: on their way out, then in.
+    #[cfg(test)]
+    pub fn rings(&self) -> [&VecDeque<u8>; 4] { let ([a, b], [c, d]) = (&self.lanes, &self.lanes_in); [&a.data, &b.data, &c.ready, &d.ready] }
 
     // ---------------------------------------------------------------- to send
 

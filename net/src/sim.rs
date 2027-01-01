@@ -132,6 +132,46 @@ fn nothing_missing() {
     }
 }
 
+/// Copies of 1 byte to 2 MB, several behind each other so that they go round the end of the rings, with losses and a second without a network:
+/// every byte is the right one, and the memory is given back.
+#[test]
+fn large() {
+    let text = |no: u32, n: usize| -> Vec<u8> { (0..n as u32).map(|i| ((i + no).wrapping_mul(0x9e37_79b1) >> 24) as u8).collect() };
+    let (mut round, mut most) = ([0; 4], 0);
+    for seed in 1..=6u64 {
+        let mut d = Dice(seed);
+        let net = way(1. + d.roll() * 20., 2., d.roll() * 0.03, 0.2, 400., 1 << 20);
+        let mut w = World::new(net, net, seed);
+        let mut said = [vec![], vec![]];
+        let (mut heard, mut next, start) = ([0; 2], w.now, w.now);
+        while heard != [40; 2] {
+            assert!(w.now < start + 60_000 * MS, "seed {seed}: {heard:?}");
+            if w.now >= next && said[0].len() < 40 {
+                for (e, said) in said.iter_mut().enumerate() { for _ in 0..4 {
+                    let (no, n) = (said.len() as u32, 2e6f64.powf(d.roll()) as usize);
+                    w.ends[e].say_later(b'T', no, &[&text(no, n)]);
+                    said.push(n);
+                } }
+                next += 50 * MS;
+            }
+            let lose = if (200 * MS..1200 * MS).contains(&(w.now - start)) { 1. } else { net.lose };
+            for l in &mut w.net.way { l.lose = lose; }
+            let until = w.now + MS;
+            for (e, x) in w.step(until) { if let Event::Message { sid, body, .. } = x {
+                assert_eq!((sid, body.len()), (heard[e], said[1 - e][sid as usize]), "seed {seed}");
+                assert!(body == text(sid, body.len()), "seed {seed}: {sid} is damaged");
+                heard[e] += 1;
+            } }
+            for e in &w.ends { for (n, r) in round.iter_mut().zip(e.rings()) { *n += !r.as_slices().1.is_empty() as u32; most = most.max(r.capacity()); } }
+        }
+        let until = w.now + 1000 * MS;
+        while w.now < until { w.step(until); }
+        let kept: Vec<_> = w.ends.iter().flat_map(|e| e.rings()).map(|r| r.capacity()).collect();
+        assert!(kept.iter().all(|k| *k <= 1 << 20), "seed {seed}: still {kept:?}");
+    }
+    assert!(most > 2 << 20 && round[1] > 100 && round[3] > 100, "never large, or never round the end: {most} {round:?}");
+}
+
 /// Not from the other end, changed on the way, or twice: nothing happens.
 #[test]
 fn strangers() {
