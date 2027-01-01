@@ -57,8 +57,7 @@ struct Host {
     changed: Condvar,
     streams: Mutex<HashMap<u32, (Arc<Stream>, JoinHandle<()>)>>,
     asked: Mutex<HashMap<u32, (u64, bool)>>, // what the Mac wants to see: window, at half its size. Its stream may still be on its way
-    cursors: Mutex<HashMap<u32, Cursor>>, // of the windows, by the same number
-    left: AtomicBool, // the Mac's mouse is not over our windows
+    cursor: Mutex<Cursor>,
     pipewire: Mutex<pw::channel::Sender<Cmd>>,
     clipboard: mpsc::Sender<Event>,
     drag: Mutex<Option<Drag>>,
@@ -66,8 +65,9 @@ struct Host {
     pressed: AtomicBool,
 }
 
-/// The stream that tells the cursor of a window: see `over`.
-enum Cursor { Off, Busy, On(Arc<Stream>) }
+/// The stream that tells the cursor, of the window the Mac's mouse is `on` (0: none): see `over`.
+#[derive(Default)]
+struct Cursor { on: (u32, u64), told: Option<Arc<Stream>>, busy: bool }
 
 /// What the Mac holds over a window.
 struct Drag { hand: drag::Handle, held: bool, started: bool, dropped: Option<Instant>, uris: String }
@@ -140,7 +140,7 @@ pub fn run() -> Result<(), Error> {
     thread::Builder::new().name("pipewire".into()).spawn(move || capture::run(rx, up))?;
     if !ready.recv()? { return Err("no PipeWire".into()); }
     let clipboard = clipboard::start(bus.clone(), input.to_string());
-    let host: &'static Host = Box::leak(Box::new(Host { clipboard, bus: bus.clone(), input, cast, tables: Default::default(), changed: Condvar::new(), streams: Default::default(), asked: Default::default(), cursors: Default::default(), left: Default::default(), pipewire: Mutex::new(tx), drag: Default::default(), place: Default::default(), pressed: Default::default() }));
+    let host: &'static Host = Box::leak(Box::new(Host { clipboard, bus: bus.clone(), input, cast, tables: Default::default(), changed: Condvar::new(), streams: Default::default(), asked: Default::default(), cursor: Default::default(), pipewire: Mutex::new(tx), drag: Default::default(), place: Default::default(), pressed: Default::default() }));
 
     { let bus = bus.clone(); thread::spawn(move || stay_in_memory(&bus)); }
 
@@ -305,7 +305,7 @@ impl Host {
                 b'Q' => shell("Close", win),
                 b'R' => { let (w, h) = (f.u16()? as i32, f.u16()? as i32); if TRACE.load(Relaxed) { log!("{} asked {w}x{h}", now_us() / 1000 % 100000); } if let Some(s) = &stream { s.expect_size(w, h); } if win != 0 { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Resize", &(win, w, h)) } }
                 b'l' => {
-                    self.left.store(true, Relaxed);
+                    self.follow(0, 0);
                     if self.drag().is_none() { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Leave", &()) }   // a drag needs the pointer
                 }
                 b'w' => shell("Redraw", win),
@@ -459,7 +459,7 @@ impl Host {
 
     fn input<B: serde::Serialize + DynamicType>(&self, method: &str, body: &B) { fire(&self.bus, RD.0, &self.input, RD_SESSION, method, body) }
 
-    fn open(&self, sid: u32, win: u64, screen: Option<(u32, u32, u8)>) {
+    fn open(&'static self, sid: u32, win: u64, screen: Option<(u32, u32, u8)>) {
         // GNOME may be too busy to answer: that is no reason for a window never to appear.
         for i in 0..if win == DESKTOP { 2 } else { 4 } {
             if !self.asked().contains_key(&sid) { return; }   // closed in the meantime
@@ -472,7 +472,7 @@ impl Host {
         }
         send(b'E', sid, &[]);
     }
-    fn try_open(&self, sid: u32, win: u64, screen: Option<(u32, u32, u8)>) -> Option<()> {
+    fn try_open(&'static self, sid: u32, win: u64, screen: Option<(u32, u32, u8)>) -> Option<()> {
         let (t0, mut turn) = (now_us(), None);
         // Never ask for cursor metadata on an area: Mutter 46.2 swaps two arguments there and gnome-shell crashes
         // (meta_screen_cast_area_stream_src_set_cursor_metadata: transform and scale). Windows are not affected.
@@ -510,7 +510,6 @@ impl Host {
         self.order(Cmd::Open(s, node));
         if let Some(t) = turn { desktop::added(&self.bus, t); }
         log!("stream {sid}: window {win} node {node} ready in {} ms", (now_us() - t0) / 1000);
-        if win != DESKTOP && win != 0 && !is_area(win) && !self.tables().windows.iter().any(|w| w.id == win && w.popup) { self.cursors().insert(sid, Cursor::Off); }
         Some(())
     }
     /// The PipeWire node of a new stream.
@@ -522,27 +521,32 @@ impl Host {
         if node.is_none() { log!("no PipeWire node for {path}"); fire(&self.bus, SC.0, path, SC_STREAM, "Stop", &()); }
         node
     }
-    fn cursors(&self) -> MutexGuard<'_, HashMap<u32, Cursor>> { self.cursors.lock().unwrap_or_else(|e| e.into_inner()) }
-    /// The Mac's mouse moved over that window: its cursor is wanted, until the mouse has been elsewhere for a while. Not for all
-    /// windows: at each redraw of anything Mutter asks every stream that tells the cursor, and about every other time it answers
-    /// with a copy of its whole window that nobody reads. With 30 windows shown, one that moved had hundreds of copies made a second.
+    fn cursor(&self) -> MutexGuard<'_, Cursor> { self.cursor.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// The Mac's mouse moved over that window: its cursor is the one followed until the mouse goes to another window or leaves;
+    /// a menu belongs to its window. Not the cursors of all: at each redraw of anything Mutter asks every stream that tells one,
+    /// and about every other time it answers with a copy of its whole window that nobody reads. With 30 windows shown, one that
+    /// moved had hundreds of copies made a second.
     fn over(&'static self, sid: u32, win: u64) {
-        self.left.store(false, Relaxed);
-        match self.cursors().get_mut(&sid) { Some(c @ Cursor::Off) => *c = Cursor::Busy, _ => return }
+        if self.cursor().on.0 == sid || win == DESKTOP || win == 0 || is_area(win) || self.tables().windows.iter().any(|w| w.id == win && w.popup) { return; }
+        self.follow(sid, win);
+    }
+    fn follow(&'static self, sid: u32, win: u64) {
+        let mut c = self.cursor();
+        c.on = (sid, win);
+        if std::mem::replace(&mut c.busy, true) { return; }
+        drop(c);
         thread::spawn(move || {
-            let put = |c| self.cursors().get_mut(&sid).map(|old| std::mem::replace(old, c));
-            let Some(s) = self.watch_cursor(sid, win) else { thread::sleep(Duration::from_secs(1)); put(Cursor::Off); return };   // not at every move
-            if put(Cursor::On(s.clone())).is_none() { return self.end(&s); }   // the window was closed meanwhile
-            let at = || { let p = self.place.lock().unwrap(); p.0.upgrade().filter(|s| s.sid == sid).map(|_| (p.1, p.2)) };
+            let mut done = None;
             loop {
-                let before = at();
-                thread::sleep(Duration::from_secs(10));
-                // The mouse may rest on the window in use, whose cursor changes by itself.
-                let rests = !self.left.load(Relaxed) && self.tables().windows.iter().any(|w| w.id == win && w.focus);
-                let now = at();
-                if now.is_none() || now == before && !rests { break; }
+                let mut c = self.cursor();
+                let (sid, win) = c.on;
+                if done == Some(sid) { c.busy = false; return; }
+                let old = c.told.take();
+                drop(c);
+                if let Some(s) = old { self.end(&s); }
+                done = Some(sid);
+                if sid != 0 && self.streams().contains_key(&sid) { let s = self.watch_cursor(sid, win); self.cursor().told = s; }
             }
-            if put(Cursor::Busy).is_some() { self.end(&s); put(Cursor::Off); }
         });
     }
     fn watch_cursor(&self, sid: u32, win: u64) -> Option<Arc<Stream>> {
@@ -554,12 +558,11 @@ impl Host {
         Some(s)
     }
 
-    fn close(&self, sid: u32) {
+    fn close(&'static self, sid: u32) {
         let Some((s, w)) = self.streams().remove(&sid) else { return };
         s.stop();
         let _ = w.join();
-        let cursor = self.cursors().remove(&sid);
-        if let Some(Cursor::On(c)) = cursor { self.end(&c); }
+        if self.cursor().on.0 == sid { self.follow(0, 0); }
         if s.size.is_some() { desktop::remove(&self.bus, || self.end(&s)) } else { self.end(&s) }
     }
     fn end(&self, s: &Stream) {

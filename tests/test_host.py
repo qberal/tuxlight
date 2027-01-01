@@ -11,7 +11,7 @@ def pieces(d):
 class Host:
     def __init__(s, **env):
         s.p = subprocess.Popen([ROOT + "/linux/target/release/tuxlight", "host"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(OUT + "/host.log", "a"), env={**os.environ, **env})
-        s.shapes, s.said, s.sound, s.copied, s.scales = [], [], [], [], []; s.windows, s.frames, s.masks, s.ended, s.cursors, s.grabs, s.q, s.hello = [], {}, {}, set(), 0, [], queue.Queue(), None
+        s.shapes, s.said, s.sound, s.copied, s.scales = [], [], [], [], []; s.windows, s.frames, s.masks, s.cursor, s.ended, s.cursors, s.grabs, s.q, s.hello = [], {}, {}, {}, set(), 0, [], queue.Queue(), None
         threading.Thread(target=s.read, daemon=True).start()
     def read(s):
         f = s.p.stdout
@@ -19,7 +19,7 @@ class Host:
             n, t, sid = struct.unpack("<IcI", h); d = f.read(n)
             if t == b"H": s.hello = json.loads(d)
             elif t == b"W": s.windows = json.loads(d)
-            elif t in b"Cc": s.cursors += 1; s.shapes.append(d.decode() if t == b"c" else "?")
+            elif t in b"Cc": s.cursors += 1; s.shapes.append(d.decode() if t == b"c" else "?"); s.cursor[sid] = s.shapes[-1]
             elif t == b"J": s.said.append((time.monotonic(), json.loads(d)))
             elif t == b"S": s.sound.append(d)
             elif t == b"T": s.copied.append(pieces(d))
