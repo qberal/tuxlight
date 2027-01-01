@@ -410,7 +410,6 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     func newSid(for v: RemoteView) -> UInt32 {
         lock.lock(); defer { lock.unlock() }
         let s = nextSid; nextSid += 1
-        if unsure != nil { v.owes = true }
         streams = streams.filter { $0.value !== v }; streams[s] = v; return s
     }
 
@@ -437,22 +436,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if on { releaseKeys(); drops.left(); clipboard.bye() } else if clipboardHere { clipboard.hello() }
         for m in mirrors.values where !m.info.popup { m.away(on) }
         desktop?.pause(on ? trouble : nil); tellWaiting(); publish()
-        unsure = nil; if on { return }
-        let t = nowMicros(); unsure = (t, .max, 0); link.send("P") { $0.put(t) }
+        if on { return }
+        let t = nowMicros(); unsure = (t, .max, unsure?.seconds ?? 0, shown.count, false); link.send("P") { $0.put(t) }
         for v in shown { v.owes = true; link.send("w", v.sid) }
     }
     private var shown: [RemoteView] { mirrors.values.filter(\.isTop) + (desktop.map { [$0] } ?? []) }
     /// A session that was kept has to show that it still works, by an answer and a new picture of every window, still ones too: asked when, what time it was
-    /// there, and for how many seconds something has been missing. Without them, another session, as if it had not been kept.
-    private var unsure: (asked: UInt64, there: UInt64, seconds: Int)?
+    /// there, for how many seconds nothing of it has come (cuts do not count, nor start it again), how many windows are missing, and whether whole pictures
+    /// were asked for. Without them, another session, as if it had not been kept. A window that opens meanwhile owes nothing.
+    private var unsure: (asked: UInt64, there: UInt64, seconds: Int, late: Int, whole: Bool)?
     func isNew(_ made: UInt64) -> Bool { unsure.map { made > $0.there } ?? true }
     private func prove() {   // every second, if something comes at all
-        guard let u = unsure, !locked, !link.away, let s = link.state, s.silent < 1.5e6 else { return }
+        guard var u = unsure, !locked, !link.away, let s = link.state, s.silent < 1.5e6 else { return }
         let late = shown.filter(\.owes)
         if u.there != .max, late.isEmpty { unsure = nil; return }
-        unsure!.seconds += 1
-        if u.seconds == 1 { late.forEach { link.send("I", $0.sid) } }   // drawing it again gave none: the desktop, or a window GNOME does not draw
-        if u.seconds == 10 { log("the session no longer gives what it should"); link.stop() }   // a slow line takes its time
+        if late.count < u.late { (u.late, u.seconds) = (late.count, 0) }   // a slow line takes its time with each of them
+        if u.seconds > 0, !u.whole { u.whole = true; late.forEach { link.send("I", $0.sid) } }   // drawing it again gave none: the desktop, or a window GNOME does not draw
+        if u.seconds == 10 { log("the session no longer gives what it should"); link.stop() }
+        u.seconds += 1; unsure = u
     }
 
     // MARK: Coming back
@@ -480,7 +481,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         link.send("P") { $0.put(nowMicros()) }; if link.state != nil { Link.ask() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [self] in
             guard connected, heard < asked else { return }
-            log("no answer from the PC"); link.doubt(word.duration(to: .now), online: network.currentPath.status == .satisfied)
+            log("no answer from the PC"); link.doubt(word.duration(to: .now), since: ProcessInfo.processInfo.systemUptime - asked, online: network.currentPath.status == .satisfied)
         }
     }
     /// The PC stopped filming a window. It is still there: once more, in the same window.

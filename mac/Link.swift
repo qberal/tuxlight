@@ -195,17 +195,17 @@ final class Link {
         if on, let v = locked({ way }) { tuxlight_forget(v.wire) }
         log(on ? "nothing goes through, the session waits for the network" : "the network is back"); onAway?(on)
     }
-    /// The PC did not answer when it was called 2.5 s ago, after a sleep or on another network. `old`: how long ago it last did, the sleep included.
+    /// The PC did not answer when it was called `since` s ago, after a sleep or on another network. SSH was asked then too. `old`: how long ago it last did, the sleep included.
     /// A night or a lunch is as good a moment as any for a new session.
-    func doubt(_ old: Duration, online: Bool) {
+    func doubt(_ old: Duration, since: Double, online: Bool) {
         let yes = Link.answered, new = !locked({ way?.up == true && way!.alone }) || !Link.shares, over = new || old > .seconds(600)
         // Without a network the shared connection may still be good once there is one, and another needs a login.
-        if Link.master != nil, new || yes > 2.5 && (over || online) { Link.renewMaster() }
-        if over || yes > 1 && yes < 2.5 { stop() } else { wait(true); Link.ask() }
+        if Link.master != nil, new || yes > since && (over || online) { Link.renewMaster() }
+        if over || yes > 1 && yes < since { stop() } else { wait(true); Link.ask() }
     }
 
     /// `defaults write io.github.qberal.tuxlight keep -bool false`: another session after every cut.
-    private static var keeps: Bool { shared.object(forKey: "keep") as? Bool ?? true }
+    private static var keeps: Bool { shared.object(forKey: "keep") == nil || shared.bool(forKey: "keep") }
     /// A session can be kept: somebody holds the shared connection, and makes it again when it breaks.
     private static var shares: Bool { keeps && (master != nil || onlyApp != nil && !quiet && !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty) }
     /// How long ago SSH got through, for every app: the age of this file, or of the shared connection.
