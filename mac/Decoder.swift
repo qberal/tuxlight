@@ -64,8 +64,14 @@ final class Decoder {
         var hw: CFTypeRef?
         withUnsafeMutablePointer(to: &hw) { _ = VTSessionCopyProperty(session, key: kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder, allocator: nil, valueOut: $0) }
         let d = CMVideoFormatDescriptionGetDimensions(f)
-        log("decoder \(d.width)x\(d.height) hardware=\(hw as? Bool ?? false)")
+        if !warming { log("decoder \(d.width)x\(d.height) hardware=\(hw as? Bool ?? false)") }
     }
+
+    /// VideoToolbox takes 0.1 s to start, once in each process: with a black picture it does so before a window waits for its first one.
+    static func warmUp() { DispatchQueue.global(qos: .userInitiated).async { let d = Decoder(); d.warming = true; _ = d.decode(black, from: 0) } }
+    /// HEVC 4:4:4, 128x128. 4:2:0 and the other sizes gain as much from it.
+    private static let black = Data(base64Encoded: "AAAAAUABDAH//wQIAAADAJ4oAAADAAAeugJAAAAAAUIBAQQIAAADAJ4oAAADAAAekAIEBAst0lJheAtQEBAQQAAAAwBAAAADAEIAAAABRAHAcDBgMSAAAAEoAawtI83AE6/7VfgZ5BZmgEwepGeAIqAu")!
+    private var warming = false
 
     deinit { if let session { VTDecompressionSessionInvalidate(session) } }
 }
