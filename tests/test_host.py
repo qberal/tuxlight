@@ -21,7 +21,7 @@ class Host:
             elif t == b"W": s.windows = json.loads(d)
             elif t in b"Cc": s.cursors += 1; s.shapes.append(d.decode() if t == b"c" else "?")
             elif t == b"J": s.said.append((time.monotonic(), json.loads(d)))
-            elif t == b"S": s.sound.append(d)
+            elif t == b"s": s.sound.append(d)
             elif t == b"T": s.copied.append(pieces(d))
             elif t == b"L": s.masks[sid] = d
             elif t == b"D": s.scales.append(struct.unpack("<f", d)[0])

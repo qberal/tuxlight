@@ -1,4 +1,4 @@
-//! Sound in small packets, 10 ms each: over UDP only (through SSH it stays raw). At 256 kbit/s nobody hears it, and a lost one is made up.
+//! Sound in small packets, 10 ms each. At 256 kbit/s nobody hears it, and a lost one is made up.
 
 use crate::{ffi::*, log};
 

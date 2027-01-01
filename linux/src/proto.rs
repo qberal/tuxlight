@@ -7,7 +7,7 @@
 //! From the Mac: z it leaves for good (SSH that breaks says nothing: over UDP the session goes on)
 //! To the Mac:   H hello (JSON)          W windows (JSON)        J menus, dialogs, icons... (JSON, see reader.rs)
 //!               V video                 L outline of a window   c, C cursor (known name, picture)
-//!               S sound (s16le, 48 kHz, stereo), s the same in Opus over UDP (u32 number, 10 ms)     G GNOME started moving a window
+//!               S sound (s16le, 48 kHz, stereo) from older versions, s in Opus (u32 number, 10 ms)     G GNOME started moving a window
 //!               E stream over           P clock                 Z locked / session over
 //!               D pixels per point of the PC's screen (f32), before the windows and when it changes
 //!               T clipboard (see clipboard.rs)          U a program of the PC records, or not any more (u8)
@@ -18,7 +18,7 @@
 //!               h send the pictures of a window at half its size (u8), u full screen on the PC (u8), w film it again,
 //!               l the pointer left our windows,
 //!               J commands (JSON), N a Mac is there, S sound on/off (u8, then the app id, * for all), P clock,
-//!               t share the clipboard (u8), T clipboard, m offer the Mac's microphone (u8), U what it hears (s16le, 48 kHz, mono), v the same in Opus over UDP (u32 number, 10 ms)
+//!               t share the clipboard (u8), T clipboard, m offer the Mac's microphone (u8), U what it hears (s16le, 48 kHz, mono) when it cannot do Opus, v in Opus (u32 number, 10 ms)
 //!               d a drag of the Mac over a window (u8): 1 begins, then JSON {names, paths, uris, text, moves, lands}; 2 let go, then the paths of what
 //!                 was sent meanwhile; 0 leaves; 3 the Mac takes over what was dragged out of the window (see drag.rs)
 //!               D the screen the windows should be on: u16 width, u16 height in pixels, u8 scale (width 0: none, see screen.rs)

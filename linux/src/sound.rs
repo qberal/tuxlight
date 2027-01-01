@@ -17,6 +17,8 @@ use std::{cell::RefCell, collections::{HashMap, HashSet}, rc::Rc};
 
 const RATE: u32 = 48000;
 const NAME: &str = "tuxlight";
+/// Bytes per microsecond to choose the quality by where nobody measures them: 160 kbit/s. As it is, sound was 1.5 Mbit/s, and keys and pictures waited behind it.
+const THROUGH_SSH: f64 = 2.;
 
 #[derive(Default)]
 struct Inner {
@@ -114,7 +116,7 @@ impl Sound {
                 let Some(pcm) = d.data().and_then(|d| d.get(at..at + n)) else { continue };
                 let now = now_us();
                 if pcm.iter().any(|b| *b != 0) { quiet.since = 0; } else if quiet.since == 0 { quiet.since = now; }
-                if n > 0 && (quiet.since == 0 || now - quiet.since < 500_000) { quiet.send(now, pcm) }
+                if n > 0 && (quiet.since == 0 || now - quiet.since < 500_000) { quiet.send(pcm) }
             }
         }).register()?;
         let format = crate::capture::bytes(Object { type_: SpaTypes::ObjectParamFormat.as_raw(), id: ParamType::EnumFormat.as_raw(), properties: vec![
@@ -128,8 +130,8 @@ impl Sound {
 }
 
 impl Quiet {
-    fn send(&mut self, now: u64, pcm: &[u8]) {
-        let Some(room) = direct() else { return send(b'S', 0, &[&now.to_le_bytes(), pcm]) };
+    fn send(&mut self, pcm: &[u8]) {
+        let room = direct().unwrap_or(THROUGH_SSH);
         self.rest.extend(pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])));
         let whole = 2 * opus::FRAMES;
         while self.rest.len() >= whole {
