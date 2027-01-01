@@ -16,6 +16,7 @@
 //!               R GNOME passed the new size on to the app (u64 window): what comes next is the app's answer
 //! From the Mac: O open, X close, a acknowledge, I key frame, M B A K input, F focus, Q close window, R resize, r an edge is about to be dragged,
 //!               h send the pictures of a window at half its size (u8), u full screen on the PC (u8), w film it again,
+//!               n nobody can see a window (u8): five pictures a second are enough,
 //!               l the pointer left our windows,
 //!               J commands (JSON), N a Mac is there, S sound on/off (u8, then the app id, * for all), P clock,
 //!               t share the clipboard (u8), T clipboard, m offer the Mac's microphone (u8), U what it hears (s16le, 48 kHz, mono), v the same in Opus over UDP (u32 number, 10 ms)

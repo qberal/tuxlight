@@ -1,6 +1,13 @@
 import AppKit
 import CoreVideo
 
+/// Somebody films the screen or a window: a call, a recording. macOS says of a covered window that is being filmed that nobody
+/// sees it, and has nothing public to tell. Without this function everything counts as seen.
+private let filmed: () -> Bool = {
+    guard let f = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSIsScreenWatcherPresent") else { return { true } }
+    let ask = unsafeBitCast(f, to: (@convention(c) () -> Bool).self); return { ask() }
+}()
+
 /// A live picture of the PC that takes the mouse, the keyboard and dropped files: one window (Mirror) or the whole desktop (Desktop).
 class RemoteView: NSView, NSTextInputClient {
     /// The stream on screen. The desktop changes it with its size.
@@ -35,6 +42,7 @@ class RemoteView: NSView, NSTextInputClient {
         layer!.addSublayer(picture); picture.contentsGravity = .resize; picture.actions = RemoteView.still
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeAlways, .inVisibleRect], owner: self))
         registerForDraggedTypes(Drops.types)
+        NotificationCenter.default.addObserver(self, selector: #selector(look), name: NSWindow.didChangeOcclusionStateNotification, object: window)
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -86,7 +94,7 @@ class RemoteView: NSView, NSTextInputClient {
                 early += 1; let n = early
                 let show = { [self] in
                     CATransaction.begin(); CATransaction.setDisableActions(true)
-                    halved = half; picture.contents = surface; self.image = image; coded = CGSize(width: cw, height: ch)
+                    showing = sid; halved = half; picture.contents = surface; self.image = image; coded = CGSize(width: cw, height: ch)
                     picture.contentsRect = CGRect(x: 0, y: 0, width: CGFloat(w) / CGFloat(cw), height: CGFloat(h) / CGFloat(ch))
                     arrived(image, surface, CGSize(width: w, height: h))
                     CATransaction.commit()
@@ -100,6 +108,26 @@ class RemoteView: NSView, NSTextInputClient {
 
     /// The next picture has nothing to do with this one, which stays on screen until then.
     func forget() { image = nil }
+
+    // MARK: Nobody sees it
+
+    private var showing: UInt32 = 0, told: UInt32 = 0, unseen: TimeInterval?   // the stream of the last picture; the one the PC spares; since when
+    /// Five pictures a second are enough when nobody sees it.
+    var spares: Bool { showing == sid }
+    /// macOS can go on calling a window hidden that is in full view, after a display slept or a full screen: the mouse would hit it.
+    private var inSight: Bool {
+        let f = window_.frame
+        return [0.25, 0.5, 0.75].contains { NSWindow.windowNumber(at: NSPoint(x: f.minX + f.width * $0, y: f.minY + f.height * $0), belowWindowWithWindowNumber: 0) == window_.windowNumber }
+    }
+    /// Every second, and when macOS says so. Covered, in the Dock, on another Space: after a moment the PC is told. In sight again: at once.
+    @objc func look() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if quiet || window_.occlusionState.contains(.visible) || !(shared.object(forKey: "spare") as? Bool ?? true) || filmed() || inSight {
+            unseen = nil; if told == sid { told = 0; app.link.send("n", sid) { $0.put(UInt8(0)) } }
+        } else if let t = unseen {
+            if told != sid, now - t > 1, spares { told = sid; app.link.send("n", sid) { $0.put(UInt8(1)) } }
+        } else { unseen = now }
+    }
 
     // MARK: Mouse
 
