@@ -89,7 +89,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         link.onClose = { [unowned self] in disconnected() }; link.onAway = { [unowned self] in away($0) }
         // AppKit swallows key-up events while Cmd is held; a monitor still sees them.
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [unowned self] e in keyboard(e) ? nil : e }
-        every(1) { [unowned self] in if !link.away { link.send("P") { $0.put(nowMicros()) } }; sound.tick(); writeStats(); icons(); mirrors.values.forEach { $0.look() }; prove() }
+        every(1) { [unowned self] in link.send("P") { $0.put(nowMicros()) }; sound.tick(); writeStats(); icons(); mirrors.values.forEach { $0.look() }; prove() }
         watchNetwork()
         if inputFile != nil { every(0.1) { [unowned self] in replay() } }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -428,7 +428,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         clipboard.bye(); drops.bye(); dragged = nil; if microphoneHere { microphone.bye() }; if !locked { desktop?.say("Reconnexion à \(host)…") }
         connected = false; locked = false; known = [:]; windows = []; raw = []; clock = nil; downKeys = []; mods = []; reads = false; ready = false; listed = !mirrors.isEmpty || isMain; sound.stop(); unsure = nil; publish()
         let w = DispatchWorkItem { [self] in again = nil; tried = ProcessInfo.processInfo.systemUptime; connect(after: separate || isMain || quiet ? 0 : 30) }
-        again = w; DispatchQueue.main.asyncAfter(deadline: .now() + (retry == 0.5 && Link.answered < 5 ? 0 : retry), execute: w)
+        again = w; DispatchQueue.main.asyncAfter(deadline: .now() + retry, execute: w)
         retry = min(retry * 2, mirrors.isEmpty ? 20 : 6)
     }
 
@@ -443,18 +443,16 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     }
     private var shown: [RemoteView] { mirrors.values.filter(\.isTop) + (desktop.map { [$0] } ?? []) }
     /// A session that was kept has to show that it still works, by an answer and a new picture of every window, still ones too: asked when, what time it was
-    /// there, and for how many seconds something has been missing. Without them, another session, as if it had not been kept; with them, or with those of its
-    /// first window, it is as good as a new one.
+    /// there, and for how many seconds something has been missing. Without them, another session, as if it had not been kept.
     private var unsure: (asked: UInt64, there: UInt64, seconds: Int)?
     func isNew(_ made: UInt64) -> Bool { unsure.map { made > $0.there } ?? true }
     private func prove() {   // every second, if something comes at all
         guard let u = unsure, !locked, !link.away, let s = link.state, s.silent < 1.5e6 else { return }
-        let all = shown, late = all.filter(\.owes)
-        if u.there != .max, late.isEmpty { if all.isEmpty { unsure!.seconds = 0 } else { unsure = nil }; return }
+        let late = shown.filter(\.owes)
+        if u.there != .max, late.isEmpty { unsure = nil; return }
         unsure!.seconds += 1
         if u.seconds == 1 { late.forEach { link.send("I", $0.sid) } }   // drawing it again gave none: the desktop, or a window GNOME does not draw
-        // On a slow line it takes its time, as long as pieces of it come. The answer waits behind all pictures.
-        if u.seconds >= 4, (late.map(\.sid) + (late.isEmpty ? [0] : [])).allSatisfy({ link.blank($0) > 3 }) { log("the session no longer gives what it should"); link.stop() }
+        if u.seconds == 10 { log("the session no longer gives what it should"); link.stop() }   // a slow line takes its time
     }
 
     // MARK: Coming back
@@ -620,7 +618,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     /// Escape until the menu is closed on the PC too.
     private func dismiss(_ id: UInt64, tries: Int = 5) {
         guard tries > 0, menu == nil, windows.contains(where: { $0.id == id }) else { return }
-        let on = isConnected; if on { tap(Combo(code: PC.escape)) }
+        let on = !link.away; if on { tap(Combo(code: PC.escape)) }
         DispatchQueue.main.asyncAfter(deadline: .now() + (on ? 0.15 : 1)) { [weak self] in self?.dismiss(id, tries: on ? tries - 1 : tries) }
     }
 
@@ -831,7 +829,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if let m = front { m.afterFocus(go) } else { go() }
     }
     private func hold(_ m: Set<UInt32>) {
-        let m = isConnected ? m : []   // not pressed there (Link.send): once more with the next key
+        let m = link.away ? [] : m   // not pressed there (Link.send): once more with the next key
         for k in mods.subtracting(m) { raw(k, false) }
         for k in m.subtracting(mods) { raw(k, true) }
         mods = m

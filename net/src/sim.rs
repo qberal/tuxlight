@@ -150,28 +150,18 @@ fn strangers() {
 fn forgotten() {
     for seed in 0..200 {
         let mut w = World::new(NETS[1].1, NETS[1].2, seed);
-        w.ends[1].say(b'K', 1, &[&30u32.to_le_bytes(), &[1]]);
         let start = w.now; while w.now < start + 50 * MS { w.step(start + 50 * MS); }
-        // The way there or the way back goes first; on some, a moment before or after the key.
         let (ways, t) = (w.net.way, w.now);
-        let mut got: Vec<(u8, Vec<u8>)> = vec![];
-        let say = |w: &mut World, i: u8| { let k = 100 + i as u32; w.ends[1].say(b'K', 1, &[&k.to_le_bytes(), &[1]]); w.ends[1].say(b'K', 1, &[&k.to_le_bytes(), &[0]]); };
+        let mut got: Vec<u8> = vec![];
+        let press = |w: &mut World, k: u8| { w.ends[1].press(b'K', 1, &[&[k, 0, 0, 0, 1]]); w.ends[1].say(b'K', 1, &[&[k, 0, 0, 0, 0]]); };
         let cut = |w: &mut World, e: usize| (w.net.way[e].lose, w.net.way[e].burst) = (1., 1.);
-        cut(&mut w, (seed % 2) as usize);
-        say(&mut w, 0);
-        let mut hear = |w: &mut World, until: Us| while w.now < until { for (e, x) in w.step(until) { if e == 0 && let Event::Message { kind, body, .. } = x { got.push((kind, body)); } } };
-        hear(&mut w, t + (seed % 7) * MS);
-        cut(&mut w, 0); cut(&mut w, 1);
-        say(&mut w, 1); w.ends[1].say(b'J', 0, &[b"{\"paste\":true,\"type\":\"x\"}"]); w.ends[1].say(b'J', 0, &[b"{\"launch\":\"y\"}"]); w.ends[1].say(b'A', 1, &[b"123456789"]);
-        hear(&mut w, t + 6000 * MS);
-        w.ends[1].forget();
-        w.net.way = ways; say(&mut w, 2);
-        hear(&mut w, t + 12_000 * MS);
-        assert!(w.ends[1].lanes_empty(), "{seed}");
-        let keys: Vec<(u32, u8)> = got.iter().filter(|m| m.0 == b'K').map(|m| (u32::from_le_bytes(m.1[..4].try_into().unwrap()), m.1[4])).collect();
-        let first = keys.contains(&(100, 1));
-        assert_eq!(keys, if first { vec![(100, 1), (100, 0), (101, 0), (102, 1), (102, 0)] } else { vec![(100, 0), (101, 0), (102, 1), (102, 0)] }, "{seed}");
-        assert_eq!(got.iter().filter(|m| m.0 != b'K' && m.0 != 0).map(|m| m.0).collect::<Vec<_>>(), b"J", "{seed}");
+        let mut hear = |w: &mut World, until: Us| while w.now < until { for (e, x) in w.step(until) { if e == 0 && let Event::Message { kind: b'K', body, .. } = x { got.push(body[0] + body[4]); } } };
+        // The way there or the way back goes first, a moment before the other.
+        cut(&mut w, (seed % 2) as usize); press(&mut w, 10); hear(&mut w, t + (seed % 7) * MS);
+        cut(&mut w, 0); cut(&mut w, 1); press(&mut w, 20); hear(&mut w, t + 6000 * MS);
+        w.ends[1].forget(); w.net.way = ways; press(&mut w, 30); hear(&mut w, t + 12_000 * MS);
+        let there = got.contains(&11) as usize;
+        assert_eq!(got, [11, 10, 20, 31, 30][1 - there..], "{seed}");
     }
 }
 

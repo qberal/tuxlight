@@ -24,7 +24,7 @@ final class Link {
         }
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         p.arguments = ["-M", "-N", "-T", "-S", socket] + options + [host]; p.standardInput = FileHandle.nullDevice
-        p.terminationHandler = { [from = Date()] _ in DispatchQueue.main.asyncAfter(deadline: .now() + (from.timeIntervalSinceNow < -10 ? 0 : 2)) { holdMaster() } }   // at once if it had worked
+        p.terminationHandler = { [from = Date()] _ in DispatchQueue.main.asyncAfter(deadline: .now() + (keeps && from.timeIntervalSinceNow < -10 ? 0 : 2)) { holdMaster() } }   // at once if it had worked
         do { try p.run(); master = p } catch { log("ssh: \(error)") }
     }
     /// Its connection is dead and SSH has not noticed: a new one, 2 s sooner than by itself.
@@ -58,8 +58,6 @@ final class Link {
 
     /// How it goes, for the statistics.
     var state: TuxlightState? { locked { way.flatMap { $0.up ? $0 : nil } }?.state }
-    /// Seconds since something of a picture of that stream came, of any for 0.
-    func blank(_ sid: UInt32) -> Double { locked { way }.map { tuxlight_blank($0.wire, sid) / 1e6 } ?? .infinity }
 
     /// The PC says where it listens. `--udp off`, or `address:+1000` for the tests: elsewhere, on ports that much higher.
     private func call(_ d: Data) {
@@ -170,16 +168,14 @@ final class Link {
         guard p === process, !locked({ ended }) else { return }
         var soon = false
         if let v = locked({ way?.up == true ? way : nil }) {
-            let s = v.state.silent / 1e6, yes = Link.answered, asked = yes < min(s - 1, 5)   // SSH, a second after the last word through UDP
+            let s = v.state.silent / 1e6, keep = s > 1 && Link.shares, yes = keep ? Link.answered : .infinity, asked = yes < min(s - 1, 5)   // SSH, a second after the last word through UDP
             if s < 1 { wait(false); if Link.failures > 0 { Link.failures = 0 } }
             // Without SSH beside it the other end may be gone as well: it says something every second.
             let most = p.isRunning ? 5 : 3.5
-            // The shared connection is still there: SSH would have noticed by now. For what `ask` cannot find out, on a full disk for one.
-            let sure = s > 30 && (20..<1e9).contains(Link.age(Link.socket))
             if s > most || away {
                 // Another session only once SSH gets through where UDP does not, tried again for a second since. When both are dead it would not get through
-                // either, and it needs a login that a locked Mac refuses: this one goes on by itself when the network is back.
-                if asked && yes > 1 || sure || !Link.shares {
+                // either, and it needs a login that a locked Mac refuses: this one goes on by itself when the network is back. Whatever happens, for a minute.
+                if asked && yes > 1 || s > 60 || !keep {
                     // Where it stops working again and again, SSH alone.
                     if p.isRunning { Link.failures += 1; if Link.failures > 2 { Link.avoid = ProcessInfo.processInfo.systemUptime + 600; Link.failures = 0 } }
                     return end("nothing from the PC for \(Int(s)) s", v)
@@ -187,7 +183,7 @@ final class Link {
                 wait(true)
             }
             if asked { send("P") { $0.put(nowMicros()) } } else if s > most - 2 || away { Link.ask() }
-            soon = asked || s < 60 && (away ? !FileManager.default.fileExists(atPath: Link.socket) : s > 1)
+            soon = keep
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + (soon ? 0.25 : 1)) { [weak self] in self?.watch(p) }
     }
@@ -195,32 +191,32 @@ final class Link {
         guard locked({ let new = waits != on && !ended; if new { waits = on }; return new }) else { return }
         // What was pressed just before and did not get there must not come much later, in another window. It is lost, as with another session.
         if on, let v = locked({ way }) { tuxlight_forget(v.wire) }
-        launched = []
         log(on ? "nothing goes through, the session waits for the network" : "the network is back"); onAway?(on)
     }
-    /// The PC did not answer when it was called 2.5 s ago, after a sleep or on another network. `old`: how long ago it last did, the sleep
-    /// included. After 2 h its kernel gives up a silent SSH connection, and the session with it.
+    /// The PC did not answer when it was called 2.5 s ago, after a sleep or on another network. `old`: how long ago it last did, the sleep included.
+    /// A night or a lunch is as good a moment as any for a new session.
     func doubt(_ old: Duration, online: Bool) {
-        let yes = Link.answered, alone = state == nil || !Link.shares, over = alone || old > .seconds(7200)
+        let yes = Link.answered, alone = state == nil || !Link.shares, over = alone || old > .seconds(600)
         // Without a network the shared connection may still be good once there is one, and another needs a login.
         if Link.master != nil, alone || yes > 2.5 && (over || online) { Link.renewMaster() }
         if over || yes > 1 && yes < 2.5 { stop() } else { wait(true); Link.ask() }
     }
 
-    /// Somebody holds the shared connection, and makes it again when it breaks.
-    private static var shares: Bool { master != nil || onlyApp != nil && !quiet && !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty }
+    /// `defaults write io.github.qberal.tuxlight keep -bool false`: another session after every cut.
+    private static var keeps: Bool { shared.object(forKey: "keep") as? Bool ?? true }
+    /// A session can be kept: somebody holds the shared connection, and makes it again when it breaks.
+    private static var shares: Bool { keeps && (master != nil || onlyApp != nil && !quiet && !NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).isEmpty) }
     /// How long ago SSH got through, for every app: the age of this file, or of the shared connection.
     private static let answer = socket + "-answer"
     static var answered: Double { min(age(answer), age(socket)) }
     private static func age(_ f: String) -> Double {
         var s = stat(); guard lstat(f, &s) == 0, f == socket || s.st_size > 0 else { return .infinity }
-        let a = Date().timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) - Double(s.st_mtimespec.tv_nsec) / 1e9
-        return a < -1 ? .infinity : a   // the clock was put back: it says nothing
+        return abs(Date().timeIntervalSince1970 - Double(s.st_mtimespec.tv_sec) - Double(s.st_mtimespec.tv_nsec) / 1e9)   // below 0: the clock was put back
     }
     /// Does SSH get through? Only through the shared connection (no way of its own: ProxyCommand), so without a login: nothing to sign or to touch, not a line in
     /// the journal of the PC. One app asks for all of them.
     static func ask() {
-        guard FileManager.default.fileExists(atPath: socket) else { return }
+        guard shares, FileManager.default.fileExists(atPath: socket) else { return }
         let f = Darwin.open(answer, O_RDWR | O_CREAT | O_EXLOCK | O_NONBLOCK | O_CLOEXEC, 0o600); guard f >= 0 else { return }
         let q = Process(), e = Pipe(); q.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
         q.arguments = ["-T", "-n", "-S", socket, "-o", "ControlMaster=no", "-o", "ProxyCommand=false", "-o", "LogLevel=ERROR"] + options + [host, "true"]; q.standardOutput = FileHandle.nullDevice; q.standardError = e
@@ -251,21 +247,19 @@ final class Link {
         return d
     }
 
-    /// While nothing goes through: programs to start, each once however often it is clicked.
-    private var launched = Set<String>()
     /// A message for reader.rs on the PC.
     func tell(_ o: [String: Any]) {
-        if away, o["type"] != nil || (o["launch"] as? String).map({ !launched.insert($0).inserted }) == true { return }
         guard let d = try? JSONSerialization.data(withJSONObject: o) else { return }
         if dumpDir != nil { log("tell \(String(decoding: d, as: UTF8.self))") }
-        send("J") { $0.append(d) }
+        send("J", hand: o["type"] != nil || o["launch"] != nil) { $0.append(d) }
     }
 
-    func send(_ type: Character, _ sid: UInt32 = 0, _ build: (inout Data) -> Void = { _ in }) {
+    func send(_ type: Character, _ sid: UInt32 = 0, hand: Bool = false, _ build: (inout Data) -> Void = { _ in }) {
         var body = Data(); build(&body)
         if dumpDir != nil, "MBKAFR".contains(type) { log("send \(type) \(sid) \(body.map { String(format: "%02x", $0) }.joined())") }
         // What a hand does in a window that says it is away is lost, as without a connection; except letting go of a key or a button, and where.
-        if away, type == "A" || "KB".contains(type) && body.last != 0 { return }
+        let hand = hand || type == "A" || "KB".contains(type) && body.last != 0
+        if hand, away { return }
         writer.async { [self] in
             guard let v = locked({ way?.up == true ? way : nil }) else {
                 var m = Data(); m.put(UInt32(body.count)); m.put(type.asciiValue!); m.put(sid); m.append(body)
@@ -277,7 +271,7 @@ final class Link {
                 for p in all { p.withUnsafeBytes { tuxlight_say(v.wire, 2, 0x76, sid, $0.bindMemory(to: UInt8.self).baseAddress, p.count) } }   // v
                 return
             }
-            let how: UInt8 = type == "U" ? 2 : type == "T" && body.count > 4096 ? 1 : 0
+            let how: UInt8 = type == "U" ? 2 : type == "T" && body.count > 4096 ? 1 : hand ? 3 : 0
             body.withUnsafeBytes { tuxlight_say(v.wire, how, type.asciiValue!, sid, $0.bindMemory(to: UInt8.self).baseAddress, body.count) }
         }
     }

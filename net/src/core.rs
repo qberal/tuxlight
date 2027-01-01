@@ -156,11 +156,10 @@ pub struct Core {
     up: bool, over: bool,
     lanes_in: [In; 2],
     coming: HashMap<u32, (u32, BTreeMap<u32, Coming>)>, // stream -> next picture expected
-    pieces: HashMap<u32, Us>, // stream -> when the last piece of a picture came
     sounds: HashMap<u8, u32>,
     // what leaves
     lanes: [Out; 2],
-    presses: VecDeque<u64>, // in the first lane, where the byte stands that says it is one
+    presses: VecDeque<u64>, // in the first lane, where the kind of each stands
     leaving: VecDeque<Leaving>,
     numbers: HashMap<u32, u32>,
     sound: VecDeque<(Us, u8, u32, u32, Vec<u8>)>, sound_before: Option<(u8, u32, u32, Vec<u8>)>, sound_no: u32,
@@ -183,30 +182,21 @@ impl Core {
         let (a, b): (&[u8; 32], &[u8; 32]) = (keys[..32].try_into().unwrap(), keys[32..].try_into().unwrap());
         let (s, o) = if first { (a, b) } else { (b, a) };
         Core { seal: key(s), open: key(o), pace: Pace::default(), counts: Counts::default(), events: VecDeque::new(), number: 0, seen: vec![], floor: 0, last_at: 0, news: 0, answer_at: None, heard: now, newest: false, up: false, over: false,
-            lanes_in: Default::default(), coming: HashMap::new(), pieces: HashMap::new(), sounds: HashMap::new(), lanes: Default::default(), presses: VecDeque::new(), leaving: VecDeque::new(), numbers: HashMap::new(), sound: VecDeque::new(), sound_before: None, sound_no: 0,
+            lanes_in: Default::default(), coming: HashMap::new(), sounds: HashMap::new(), lanes: Default::default(), presses: VecDeque::new(), leaving: VecDeque::new(), numbers: HashMap::new(), sound: VecDeque::new(), sound_before: None, sound_no: 0,
             sent: VecDeque::new(), sent_from: 0, answered: None, asked: 0, tries: 0, spare_probe: if first { 1 } else { 0 }, spoke: 0, share: 0, goodbye: 0 }
     }
     pub fn is_up(&self) -> bool { self.up }
-    /// When something of a picture of that stream came, of any for 0.
-    pub fn piece(&self, sid: u32) -> Us { self.pieces.iter().filter(|p| sid == 0 || *p.0 == sid).map(|p| *p.1).max().unwrap_or(0) }
 
     // ---------------------------------------------------------------- to send
 
     /// In order, ahead of everything else.
-    pub fn say(&mut self, kind: u8, sid: u32, parts: &[&[u8]]) {
-        let l = &mut self.lanes[0];
-        if !l.waiting() && l.data.is_empty() { l.step = 0; }
-        while self.presses.front().is_some_and(|p| *p < l.base) { self.presses.pop_front(); }
-        // K and B end with 1 when it goes down.
-        if kind == b'A' || matches!(kind, b'K' | b'B') && parts.last().and_then(|p| p.last()) == Some(&1) || kind == b'J' && parts.iter().any(|p| p.windows(7).any(|w| w == b"\"type\":")) { self.presses.push_back(l.end() + 4); }
-        l.push(kind, sid, parts);
-    }
-    /// The keys, clicks and texts nobody has confirmed become messages that mean nothing. If one has arrived after all, what is sent again of it is not looked at.
+    pub fn say(&mut self, kind: u8, sid: u32, parts: &[&[u8]]) { let l = &mut self.lanes[0]; if !l.waiting() && l.data.is_empty() { l.step = 0; } l.push(kind, sid, parts); }
+    /// The same, for what a hand does.
+    pub fn press(&mut self, kind: u8, sid: u32, parts: &[&[u8]]) { let l = &self.lanes[0]; self.presses.retain(|p| *p >= l.base); self.presses.push_back(l.end() + 4); self.say(kind, sid, parts); }
+    /// What a hand did and nobody has confirmed becomes messages that mean nothing (a `WAIT` without its 8 bytes). If one has arrived after all, what is sent again of it is not looked at.
     pub fn forget(&mut self) { let l = &mut self.lanes[0]; for p in self.presses.drain(..) { if p >= l.base { l.data[(p - l.base) as usize] = 0; } } }
     /// In order among themselves, with what is left of the network.
     pub fn say_later(&mut self, kind: u8, sid: u32, parts: &[&[u8]]) { self.lanes[1].push(kind, sid, parts); }
-    #[cfg(test)]
-    pub fn lanes_empty(&self) -> bool { self.lanes.iter().all(|l| l.data.is_empty()) }
     pub fn later_pending(&self) -> bool { !self.lanes[1].data.is_empty() }
     /// What is said from now on only arrives after everything that was left for later.
     pub fn after_all(&mut self) { if self.later_pending() { let end = self.lanes[1].end(); self.lanes[0].push(WAIT, 0, &[&end.to_le_bytes()]); } }
@@ -513,7 +503,7 @@ impl Core {
                     if l.take(at, d) { soon |= lane == 0; self.deliver(); }
                     Some(())
                 })() }
-                3 => { asks = true; let done = self.on_part(now, &mut f); soon |= done == Some(true); done.map(|_| ()) }
+                3 => { asks = true; let done = self.on_part(&mut f); soon |= done == Some(true); done.map(|_| ()) }
                 4 => (|| {
                     let (kind, sid, no, n) = (f.u8()?, f.u32()?, f.u32()?, f.u16()? as usize);
                     let d = f.bytes(n)?;
@@ -568,12 +558,11 @@ impl Core {
     }
 
     /// Some(true): that picture is whole.
-    fn on_part(&mut self, now: Us, f: &mut Reader) -> Option<bool> {
+    fn on_part(&mut self, f: &mut Reader) -> Option<bool> {
         let (sid, no, after, len) = (f.u32()?, f.u32()?, f.u64()?, f.u32()? as usize);
         let (i, k, m, key, size) = (f.u16()? as usize, f.u16()? as usize, f.u16()? as usize, f.u8()? != 0, f.u16()? as usize);
         let d = f.bytes(size)?;
         if k == 0 || i >= k + m || len > k * size || size == 0 { return None; }
-        self.pieces.insert(sid, now);
         let (next, all) = self.coming.entry(sid).or_insert((0, BTreeMap::new()));
         if no < *next || all.len() > 600 { return Some(false); }
         let c = all.entry(no).or_insert_with(|| Coming { key, after, len, size, k, m, parts: vec![0; k * size], has: vec![false; k], spares: vec![], got: 0, whole: None });
