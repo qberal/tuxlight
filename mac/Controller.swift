@@ -60,7 +60,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     private var openersHere: Bool { here("--openers") }
     private var clipboardHere: Bool { isMain && (option("--pasteboard") != nil || separate && inputFile == nil) }   // tests stay away from the real one
     private(set) var mode = Mode.windows { didSet { catalog.mode = mode } }
-    var isConnected: Bool { connected }
+    var isConnected: Bool { connected && !link.away }
     private var awake: NSObjectProtocol?, told: DispatchSourceSignal?
 
     func mirror(_ id: UInt64) -> Mirror? { id == 0 ? nil : mirrors.values.first { $0.info.id == id } }
@@ -86,10 +86,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         signal(SIGTERM, SIG_IGN); told = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main); told!.setEventHandler { NSApp.terminate(nil) }; told!.resume()
         buildMenus(); if defaults.bool(forKey: "menus.read") { MenuText.warmUp() }
         link.onMessage = { [unowned self] in receive($0, $1, $2) }
-        link.onClose = { [unowned self] in disconnected() }
+        link.onClose = { [unowned self] in disconnected() }; link.onAway = { [unowned self] in away($0) }
         // AppKit swallows key-up events while Cmd is held; a monitor still sees them.
         NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { [unowned self] e in keyboard(e) ? nil : e }
-        every(1) { [unowned self] in link.send("P") { $0.put(nowMicros()) }; sound.tick(); writeStats(); icons(); mirrors.values.forEach { $0.look() }; desktop?.look() }
+        every(1) { [unowned self] in link.send("P") { $0.put(nowMicros()) }; sound.tick(); writeStats(); icons(); mirrors.values.forEach { $0.look() }; desktop?.look(); prove() }
         watchNetwork()
         if inputFile != nil { every(0.1) { [unowned self] in replay() } }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -221,7 +221,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     private var tops: [RemoteWindow] { windows.filter { !$0.popup && $0.parent == 0 && $0.dialog != true }.sorted { ($0.app, $0.title, $0.id) < ($1.app, $1.title, $1.id) } }
     /// Why there is no window to show.
     var trouble: String? {
-        locked ? "\(host) est verrouillé : les fenêtres reviendront au déverrouillage" : !connected ? "Connexion à \(host)…" : !extensionLoaded ? "L'extension GNOME n'est pas active sur \(host) : ferme puis rouvre ta session là-bas" : nil
+        locked ? "\(host) est verrouillé : les fenêtres reviendront au déverrouillage" : !isConnected ? "Connexion à \(host)…" : !extensionLoaded ? "L'extension GNOME n'est pas active sur \(host) : ferme puis rouvre ta session là-bas" : nil
     }
     private func publish() {
         guard separate else { return }
@@ -273,7 +273,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         case "P":
             let sent = Double(d.get(0, as: UInt64.self)), remote = Double(d.get(8, as: UInt64.self)), t = Double(nowMicros()), rtt = t - sent
             DispatchQueue.main.async { [self] in
-                heard = ProcessInfo.processInfo.systemUptime
+                heard = ProcessInfo.processInfo.systemUptime; word = .now
+                if let u = unsure, u.there == .max, d.get(0, as: UInt64.self) >= u.asked { unsure!.there = d.get(8, as: UInt64.self) }
                 if let c = clock, c.rtt < rtt { clock!.rtt = c.rtt * 1.02 } else { clock = (remote - (sent + rtt / 2), rtt) }
             }
         case "H":
@@ -424,15 +425,40 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         menu?.cancel(); questions.values.forEach { $0.dismiss() }; questions = [:]; system?.dismiss(); system = nil; systemForm = nil
         for m in Array(mirrors.values) { if m.isTop { m.suspend() } else { close(m) } }
         clipboard.bye(); drops.bye(); dragged = nil; if microphoneHere { microphone.bye() }; if !locked { desktop?.say("Reconnexion à \(host)…") }
-        connected = false; locked = false; known = [:]; windows = []; raw = []; clock = nil; downKeys = []; mods = []; reads = false; ready = false; listed = !mirrors.isEmpty || isMain; sound.stop(); publish()
+        connected = false; locked = false; known = [:]; windows = []; raw = []; clock = nil; downKeys = []; mods = []; reads = false; ready = false; listed = !mirrors.isEmpty || isMain; sound.stop(); unsure = nil; publish()
         let w = DispatchWorkItem { [self] in again = nil; tried = ProcessInfo.processInfo.systemUptime; connect(after: separate || isMain || quiet ? 0 : 30) }
         again = w; DispatchQueue.main.asyncAfter(deadline: .now() + retry, execute: w)
         retry = min(retry * 2, mirrors.isEmpty ? 20 : 6)
     }
 
+    /// Nothing goes through, not even SSH (Link): the windows say so when they would without a connection, but nothing is closed, the PC goes on from there.
+    private func away(_ on: Bool) {
+        if on { releaseKeys(); drops.left(); clipboard.bye() } else if clipboardHere { clipboard.hello() }
+        for m in mirrors.values where !m.info.popup { m.away(on) }
+        desktop?.pause(on ? trouble : nil); tellWaiting(); publish()
+        if on { return }
+        let t = nowMicros(); unsure = (t, .max, unsure?.seconds ?? 0, shown.count, false); link.send("P") { $0.put(t) }
+        for v in shown { v.owes = true; link.send("w", v.sid) }
+    }
+    private var shown: [RemoteView] { mirrors.values.filter(\.isTop) + (desktop.map { [$0] } ?? []) }
+    /// A session that was kept has to show that it still works, by an answer and a new picture of every window, still ones too: asked when, what time it was
+    /// there, for how many seconds nothing of it has come (cuts do not count, nor start it again), how many windows are missing, and whether whole pictures
+    /// were asked for. Without them, another session, as if it had not been kept. A window that opens meanwhile owes nothing.
+    private var unsure: (asked: UInt64, there: UInt64, seconds: Int, late: Int, whole: Bool)?
+    func isNew(_ made: UInt64) -> Bool { unsure.map { made > $0.there } ?? true }
+    private func prove() {   // every second, if something comes at all
+        guard var u = unsure, !locked, !link.away, let s = link.state, s.silent < 1.5e6 else { return }
+        let late = shown.filter(\.owes)
+        if u.there != .max, late.isEmpty { unsure = nil; return }
+        if late.count < u.late { (u.late, u.seconds) = (late.count, 0) }   // a slow line takes its time with each of them
+        if u.seconds > 0, !u.whole { u.whole = true; late.forEach { link.send("I", $0.sid) } }   // drawing it again gave none: the desktop, or a window GNOME does not draw
+        if u.seconds == 10 { log("the session no longer gives what it should"); link.stop() }
+        u.seconds += 1; unsure = u
+    }
+
     // MARK: Coming back
 
-    private var again: DispatchWorkItem?, tried = 0.0, heard = 0.0
+    private var again: DispatchWorkItem?, tried = 0.0, heard = 0.0, word = ContinuousClock.now
     private let network = NWPathMonitor()
     private func watchNetwork() {
         let c = NSWorkspace.shared.notificationCenter
@@ -452,10 +478,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if let a = again { a.cancel(); again = nil; tried = ProcessInfo.processInfo.systemUptime; connect(after: separate || isMain || quiet ? 0 : 30); return }
         let asked = ProcessInfo.processInfo.systemUptime
         if !connected { if asked - tried > 2 { link.stop() }; return }   // a try from before
-        link.send("P") { $0.put(nowMicros()) }
+        link.send("P") { $0.put(nowMicros()) }; if link.state != nil { Link.ask() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [self] in
             guard connected, heard < asked else { return }
-            log("no answer from the PC: connecting again"); if separate { Link.renewMaster() }; link.stop()
+            log("no answer from the PC"); link.doubt(word.duration(to: .now), since: ProcessInfo.processInfo.systemUptime - asked, online: network.currentPath.status == .satisfied)
         }
     }
     /// The PC stopped filming a window. It is still there: once more, in the same window.
@@ -596,8 +622,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     /// Escape until the menu is closed on the PC too.
     private func dismiss(_ id: UInt64, tries: Int = 5) {
         guard tries > 0, menu == nil, windows.contains(where: { $0.id == id }) else { return }
-        tap(Combo(code: PC.escape))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.dismiss(id, tries: tries - 1) }
+        let on = !link.away; if on { tap(Combo(code: PC.escape)) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (on ? 0.15 : 1)) { [weak self] in self?.dismiss(id, tries: on ? tries - 1 : tries) }
     }
 
     // MARK: Dialogs of the PC
@@ -807,6 +833,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if let m = front { m.afterFocus(go) } else { go() }
     }
     private func hold(_ m: Set<UInt32>) {
+        let m = link.away ? [] : m   // not pressed there (Link.send): once more with the next key
         for k in mods.subtracting(m) { raw(k, false) }
         for k in m.subtracting(mods) { raw(k, true) }
         mods = m

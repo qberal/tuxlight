@@ -39,18 +39,21 @@ pub unsafe extern "C" fn tuxlight_call(known: *const c_char, keys: *const c_char
     };
     call(known, |n| n.to_socket_addrs().map(Vec::from_iter).unwrap_or_default(), &keys, unsafe { text(relay) }, on).map_or(std::ptr::null(), Arc::into_raw)
 }
-/// `how`: 0 in order and first, 1 when there is room, 2 sound.
+/// `how`: 0 in order and first, 1 when there is room, 2 sound, 3 as 0 and what a hand does (`tuxlight_forget`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_say(w: *const Wire, how: u8, kind: u8, sid: u32, p: *const u8, n: usize) {
     let b = if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(p, n) } };
     let w = unsafe { &*w };
-    match how { 0 => w.say(kind, sid, &[b]), 1 => w.say_later(kind, sid, &[b]), _ => w.play(kind, sid, b) }
+    match how { 0 => w.say(kind, sid, &[b]), 1 => w.say_later(kind, sid, &[b]), 3 => w.with(|c| c.press(kind, sid, &[b])), _ => w.play(kind, sid, b) }
 }
 /// What is said from now on arrives after everything left for later.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_after_all(w: *const Wire) { unsafe { &*w }.with(|c| c.after_all()); }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_state(w: *const Wire) -> State { unsafe { &*w }.state() }
+/// What was typed and pressed and has not arrived is not wanted any more.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tuxlight_forget(w: *const Wire) { unsafe { &*w }.with(|c| c.forget()); }
 /// Text of at most n - 1 bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tuxlight_trouble(w: *const Wire, out: *mut u8, n: usize) {

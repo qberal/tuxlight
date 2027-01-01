@@ -38,6 +38,8 @@ final class Desktop: RemoteView, NSWindowDelegate {
         if s != nil { asked = nil; releaseButtons() }
         needsLayout = true
     }
+    /// The same, over a stream that goes on afterwards.
+    func pause(_ s: String?) { if let a = asked { say(s); asked = a }; ask() }
     override func layout() {
         super.layout()
         let s = note.sizeThatFits(NSSize(width: min(bounds.width - 60, 520), height: 300))

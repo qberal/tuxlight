@@ -248,6 +248,26 @@ fn back_after_a_cut() {
     }
 }
 
+/// Typed while nothing got through, and forgotten since: only what lets go arrives, and what is not a hand. Whatever part of it was there already.
+#[test]
+fn forgotten() {
+    for seed in 0..200 {
+        let mut w = World::new(NETS[1].1, NETS[1].2, seed);
+        let start = w.now; while w.now < start + 50 * MS { w.step(start + 50 * MS); }
+        let (ways, t) = (w.net.way, w.now);
+        let mut got: Vec<u8> = vec![];
+        let press = |w: &mut World, k: u8| { w.ends[1].press(b'K', 1, &[&[k, 0, 0, 0, 1]]); w.ends[1].say(b'K', 1, &[&[k, 0, 0, 0, 0]]); };
+        let cut = |w: &mut World, e: usize| (w.net.way[e].lose, w.net.way[e].burst) = (1., 1.);
+        let mut hear = |w: &mut World, until: Us| while w.now < until { for (e, x) in w.step(until) { if e == 0 && let Event::Message { kind: b'K', body, .. } = x { got.push(body[0] + body[4]); } } };
+        // The way there or the way back goes first, a moment before the other.
+        cut(&mut w, (seed % 2) as usize); press(&mut w, 10); hear(&mut w, t + (seed % 7) * MS);
+        cut(&mut w, 0); cut(&mut w, 1); press(&mut w, 20); hear(&mut w, t + 6000 * MS);
+        w.ends[1].forget(); w.net.way = ways; press(&mut w, 30); hear(&mut w, t + 12_000 * MS);
+        let there = got.contains(&11) as usize;
+        assert_eq!(got, [11, 10, 20, 31, 30][1 - there..], "{seed}");
+    }
+}
+
 /// What a hand feels. A key goes to the PC, its picture is there 12 ms later; then a scroll, 60 pictures a second if there is room.
 /// Pictures made small for a speed that was guessed wrong: how long until it is right?
 #[test]
