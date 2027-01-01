@@ -8,7 +8,8 @@ final class Link {
     private var process: Process?
     private var out: Int32 = -1
     static let socket = NSHomeDirectory() + "/Library/Caches/Tuxlight/\(host)\(channel).ssh"
-    private static let options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "Compression=no",
+    // ControlPersist in the user's own settings would send the shared connection to the background: it would look gone, and another made every 2 s, for ever.
+    private static let options = ["-o", "BatchMode=yes", "-o", "ControlPersist=no", "-o", "ConnectTimeout=8", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "Compression=no",
                                   "-o", "ForwardAgent=no", "-o", "IPQoS=ef", "-c", "aes128-gcm@openssh.com,aes256-gcm@openssh.com,chacha20-poly1305@openssh.com"]
                                   + (option("--ssh")?.split(separator: " ").map(String.init) ?? [])   // tests: through a bad network
     private static var master: Process?
