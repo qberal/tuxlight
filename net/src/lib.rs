@@ -12,11 +12,13 @@
 //!   pace.rs   how fast
 //!   wire.rs   sockets, threads, and the packets of the small apps of the Mac that go through Tuxlight itself
 //!   ffi.rs    the same for Swift
+//!   files.rs  between macOS and the folder of the PC, which SSH carries: nothing to do with the rest
 //!   sim.rs    networks that do not exist, for the tests
 
 pub mod core;
 #[cfg(target_os = "macos")]
 pub mod ffi;
+pub mod files;
 pub mod pace;
 #[cfg(test)]
 mod sim;

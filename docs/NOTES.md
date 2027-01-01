@@ -4,7 +4,7 @@ What the README does not say: how it is put together, and what cost hours to fin
 
 ## Pieces
 
-- `net/`: the UDP transport, in Rust, built into both programs. `core`: one end, without socket nor clock. `pace`: how fast to send. `wire`: the sockets, and the relay for the small apps. `sim`: invented networks, for the tests.
+- `net/`: the UDP transport, in Rust, built into both programs. `core`: one end, without socket nor clock. `pace`: how fast to send. `wire`: the sockets, and the relay for the small apps. `files`: between macOS and the folder of the PC, nothing to do with UDP. `sim`: invented networks, for the tests.
 - `linux/`: one Rust program, `tuxlight`. SSH starts `tuxlight host`; `receive`, `send`, `share`, `launchers`, `extension` and `load` serve files and the installation.
   - `proto`: the protocol, described at the top of the file. `host`: the session, the mouse, the keyboard.
   - `capture`, `gpu`, `cursor`: each window (Mutter's ScreenCast, PipeWire) encoded in HEVC 4:4:4 on the GPU.
@@ -93,6 +93,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - Size: the Mac window follows the hand and the picture catches up (70 to 100 ms with Edge). Meanwhile its last column and row are extended (`Mirror.paint`). Three sizes at most on their way, or the program falls behind.
 - Refused size: GNOME says it passed it on (`Resized`); without a picture of that size soon after, the window goes back to the program's own, which becomes its minimum.
 - The name of a file can lie (`invoice.command` with a PDF inside): the Mac chooses the app by the type and never lets macOS decide alone (`Kind.app`).
+- Beyond about 1,375 files in a folder, macOS forgets that it saw no `._name` in the list and asks for each file, one after the other: 20,000 files at 30 ms took 20 minutes. No answer of the PC changes that, so Tuxlight sits between macOS and SSH and answers that question alone (`net/src/files.rs`).
 - An empty `T` from the Mac means "I copied something that I keep": without it, copying the same thing again on the PC would not leave.
 - The mounted folder: the kernel of the Mac asks questions as root; always answer the same owner, otherwise every extended attribute is refused. sshfs over fuse-t loses accented names and misses deletions.
 - `rm -rf` on a folder that contains a mount would erase the files of the PC: always `rm -x`, and `rmdir` for the mount point.
