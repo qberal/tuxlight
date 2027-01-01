@@ -267,8 +267,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         switch Character(UnicodeScalar(type)) {
         case "V": m?.video(d, sid)
         case "T": if isMain { clipboard.receive(d) }
-        case "S": sound.push(d)
-        case "s": sound.pushSmall(d)
+        case "S": if soundHere { sound.push(d) }   // what was still on its way when it was turned off
+        case "s": if soundHere { sound.pushSmall(d) }
         case "U": let on = d.first == 1; DispatchQueue.main.async { [self] in microphone.listen(on) }
         case "P":
             let sent = Double(d.get(0, as: UInt64.self)), remote = Double(d.get(8, as: UInt64.self)), t = Double(nowMicros()), rtt = t - sent

@@ -45,15 +45,15 @@ final class SoundPlayer {
         opus.read(d) { b in let p = b.floatChannelData!; add(Int(b.frameLength)) { p[$0 & 1][$0 >> 1] } }
     }
     private func add(_ n: Int, _ sample: (Int) -> Float) {
+        let now = ProcessInfo.processInfo.systemUptime, first: Bool
         do {
             lock.lock()
+            first = now - heard > 1; heard = now
             for i in 0..<2 * n { ring[(2 * written + i) % (2 * SoundPlayer.size)] = sample(i) }
             written += n
             if Double(written) - at > max(0.45, reserve + 0.25) * SoundPlayer.rate { at = Double(written) - reserve * SoundPlayer.rate; level = reserve * SoundPlayer.rate }   // the network held everything back: do not stay late
             lock.unlock()
         }
-        let now = ProcessInfo.processInfo.systemUptime, first = now - heard > 1
-        heard = now
         if first { DispatchQueue.main.async { [self] in if engine == nil { start() } } }
     }
 
@@ -67,7 +67,8 @@ final class SoundPlayer {
         e.attach(n); e.connect(n, to: e.mainMixerNode, format: f)
         do { try e.start(); engine = e; log("sound: playing") } catch { log("sound: \(error.localizedDescription)") }
     }
-    func stop() { engine?.stop(); engine = nil; lock.lock(); playing = false; at = Double(written); lock.unlock() }
+    /// The next packet starts the output again, however soon it comes: a connection may be back at once.
+    func stop() { engine?.stop(); engine = nil; lock.lock(); playing = false; at = Double(written); heard = 0; lock.unlock() }
 
     /// Every second: nothing to play, nothing to run.
     func tick() {
