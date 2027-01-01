@@ -191,15 +191,15 @@ final class Link {
     private func crowd() {
         let now = ProcessInfo.processInfo.systemUptime
         locked { if moved > 9 { used = now }; moved = 0 }   // a cursor that blinks does not count
-        if !looks, Copies.there { looks = true; look() }
+        if !looks { looks = true; look() }
     }
     private func look() {
         let now = ProcessInfo.processInfo.systemUptime
-        guard let s = state, Copies.there, locked({ now - used < 8 }) else { looks = false; queues = []; said = nil; return }
+        guard let s = state, locked({ now - used < 8 }) else { looks = false; queues = []; said = nil; return }
         if now - since > 21 { best = min(best, s.best_rtt) }
         // The shortest of a whole second: a network that trembles, or a radio that was away for a moment, is no queue.
         queues = queues.suffix(3) + [(s.waiting + s.best_rtt - min(best, s.best_rtt)) / 1000]
-        if queues.count == 4, let late = queues.min(), said.map({ now - $0 > 0.95 }) ?? (late > 30) { said = now; Signal.giveWay.send("\(Int(late))") }
+        if queues.count == 4, let late = queues.min(), said.map({ now - $0 > 0.95 }) ?? (late > 30) { said = now; Signal.giveWay.send("\(Int(late)) \(Int(min(best, s.best_rtt) / 1000) + 1)") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.look() }
     }
 

@@ -53,11 +53,13 @@ enum Copies {
     // In Tuxlight itself, on this queue.
     private static let work = DispatchQueue(label: "tuxlight.copies")
     private static var ssh: Process?, ready = false, asked = false, pause = 0.0
+    /// The login took long: maybe a key that asked for a finger. Then the connection stays, rather than ask again for the next copy.
+    private static var dear = false
 
     static func hold() {
         work.async { if there { tell("stop") }; forget() }   // left by a run that ended badly
         Signal.copy.hear { _ in work.async { asked = true; connect() } }
-        Signal.giveWay.hear { late in Line.all.forEach { $0.giveWay(Double(late) ?? 0) } }
+        Signal.giveWay.hear { s in let n = s.split(separator: " ").compactMap { Double($0) }; if n.count == 2 { Line.all.forEach { $0.giveWay(n[0], n[1]) } } }
     }
     private static func forget() { ["", "-", "!"].forEach { unlink(own + $0) } }
 
@@ -68,7 +70,7 @@ enum Copies {
         let p = Process(), line = Line(p), began = now
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh"); p.standardInput = FileHandle.nullDevice
         // As the shared one (its ciphers cost a quarter of the others), but these packets are in no hurry, and the forwarded ports of the user are taken.
-        p.arguments = ["-M", "-N", "-T", "-S", own, "-o", "ClearAllForwardings=yes"] + Link.options.map { $0 == "IPQoS=ef" ? "IPQoS=none" : $0 } + Line.options + [host]
+        p.arguments = ["-M", "-N", "-T", "-S", own, "-o", "ControlPersist=no", "-o", "ClearAllForwardings=yes"] + Link.options.map { $0 == "IPQoS=ef" ? "IPQoS=none" : $0 } + Line.options + [host]
         p.terminationHandler = { p in work.async { ended(p, line) } }
         do { try p.run() } catch { return refused("\(error)") }
         line.started(); ssh = p; ready = false
@@ -76,7 +78,7 @@ enum Copies {
     }
     private static func look(_ p: Process, _ began: Double) {
         guard ssh === p else { return }
-        if there { ready = true; unlink(own + "-"); return log("copies: a connection of their own after \(Int((now - began) * 1000)) ms") }
+        if there { ready = true; dear = now - began > 2.5; unlink(own + "-"); return log("copies: a connection of their own after \(Int((now - began) * 1000)) ms") }
         // The key asks for a finger, or the line is full: the copy does not wait any longer. This is for the next one.
         let late = now - began > 4; if late { unlink(own + "-") }
         work.asyncAfter(deadline: .now() + (late ? 0.5 : 0.02)) { look(p, began) }
@@ -92,7 +94,7 @@ enum Copies {
     /// Nobody asked for it in the last five minutes, and nothing goes through any more.
     private static func rest(_ p: Process, _ line: Line, _ before: UInt64) {
         asked = false
-        work.asyncAfter(deadline: .now() + 300) { if ssh === p { let n = line.passed; asked || n > before + 1 << 20 ? rest(p, line, n) : leave() } }
+        work.asyncAfter(deadline: .now() + 300) { if ssh === p { let n = line.passed; asked || ready && dear || n > before + 1 << 20 ? rest(p, line, n) : leave() } }
     }
     /// Nothing new goes through it, and it ends with the last of its copies.
     private static func leave() {
@@ -125,6 +127,10 @@ final class Line {
     private let ours: Int32, theirs: FileHandle
     /// In the background class. What went through and when, as last seen; bytes per second before.
     private var behind = false, seen = (at: 0.0, out: UInt64(0), in: UInt64(0)), before = (out: 0.0, in: 0.0)
+    /// When all that was first seen, and the bytes on their way then. What leaves the Mac at first fills an empty queue, faster than the line is.
+    private var first: (at: Double, out: UInt64, way: Double)?
+    /// On a radio that trembles the class takes nearly everything. Then a limit on the bytes on their way instead. 0: none.
+    private var room = 0.0, meagre = 0
     private var asked = 0.0, crawls = 0, began = (at: 0.0, bytes: UInt64(0))
     /// Until then the background class is of no use.
     private static var useless = 0.0
@@ -136,7 +142,7 @@ final class Line {
         guard (try? p.run()) != nil else { return false }
         let t = String(decoding: o.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(whereSeparator: \.isNewline).map { $0.lowercased() }
         try? o.fileHandleForReading.close()   // nobody else does soon, on a queue
-        return ["addressfamily any", "canonicalizehostname false"].allSatisfy(t.contains) && !["proxyjump ", "proxycommand ", "controlpath ", "bindaddress ", "bindinterface ", "exitonforwardfailure yes"].contains { n in t.contains { $0.hasPrefix(n) } }
+        return ["addressfamily any", "canonicalizehostname false"].allSatisfy(t.contains) && !["proxyjump ", "proxycommand ", "bindaddress ", "bindinterface ", "exitonforwardfailure yes"].contains { n in t.contains { $0.hasPrefix(n) } }
     }
     static let options = ["-o", "ProxyUseFdpass=yes", "-o", #"ProxyCommand="$TL_SELF" --carry %h %p"#]
 
@@ -197,19 +203,22 @@ final class Line {
         var i = tcp_connection_info(), n = socklen_t(MemoryLayout<tcp_connection_info>.size)
         return fd >= 0 && getsockopt(fd, IPPROTO_TCP, TCP_CONNECTION_INFO, &i, &n) == 0 ? i : nil
     }
+    /// Bytes that have not arrived yet.
+    private static func way(_ i: tcp_connection_info) -> Double { Double(min(i.tcpi_snd_cwnd, i.tcpi_snd_sbbytes)) }
     /// Bytes, both ways. Not from the main thread.
     var passed: UInt64 { DispatchQueue.main.sync { numbers.map { $0.tcpi_txbytes + $0.tcpi_rxbytes } ?? 0 } }
 
-    /// Somebody types or looks at something that moves, and a queue of that many ms stands before them. Said every second as long as it lasts.
-    func giveWay(_ late: Double) {
+    /// Somebody types or looks at something that moves, and a queue of that many ms stands before them, where the way takes `trip` without it. Said every second.
+    func giveWay(_ late: Double, _ trip: Double) {
         let now = ProcessInfo.processInfo.systemUptime; asked = now
-        if behind { look(now, late) } else if late > 30, now > Line.useless, let a = numbers {
+        if behind { look(now, late, trip) } else if late > 30, now > Line.useless, let a = numbers {
             // Is it us, and how fast? A line of 80 Mbit/s and more has no queue that lasts: a radio that was away for a moment. On a slow one 0.2 s
             // may well be between two bursts: from the second time on it is more than a second.
-            let from = now - seen.at < 1.5 ? seen : (at: now, out: a.tcpi_txbytes, in: a.tcpi_rxbytes); seen = (now, a.tcpi_txbytes, a.tcpi_rxbytes)
+            let from = now - seen.at < 1.5 ? seen : (at: now, out: a.tcpi_txbytes, in: a.tcpi_rxbytes), way = Line.way(a); seen = (now, a.tcpi_txbytes, a.tcpi_rxbytes)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
                 guard !behind, let b = numbers else { return }
                 let now = ProcessInfo.processInfo.systemUptime, s = now - from.at
+                first = (from.at, from.out, way)
                 before = (Double(b.tcpi_txbytes - from.out) / s, Double(b.tcpi_rxbytes - from.in) / s)
                 guard case 20_000..<10_000_000 = max(before.out, before.in) else { return }
                 (behind, crawls, seen) = (set(100), 0, (now, b.tcpi_txbytes, b.tcpi_rxbytes)); began = (now, b.tcpi_txbytes + b.tcpi_rxbytes)
@@ -219,17 +228,30 @@ final class Line {
     }
     /// macOS remembers the shortest round trip of the last ten minutes. On a way that has become longer (a VPN) it sees a queue that is not there,
     /// and lets two packets through at a time, for minutes.
-    private func look(_ now: Double, _ late: Double) {
+    private func look(_ now: Double, _ late: Double, _ trip: Double) {
         guard now - seen.at > 0.9, let i = numbers else { return }
         let s = now - seen.at, out = Double(i.tcpi_txbytes - seen.out) / s, into = Double(i.tcpi_rxbytes - seen.in) / s, least = 3 * i.tcpi_maxseg
         seen = (now, i.tcpi_txbytes, i.tcpi_rxbytes)
+        // What has arrived since is at least half of what the line takes: the class may have cost the rest.
+        if let f = first { first = nil; before.out = min(before.out, 2 * max(Double(i.tcpi_txbytes - f.out) - Line.way(i) + f.way, 0) / (now - f.at)) }
         if out == 0, i.tcpi_snd_sbbytes > 30_000 { return }   // nothing at all: TCP gets over its losses
+        let up = before.out > before.in, most = max(before.out, before.in), got = up ? out : into
+        if room > 0 {
+            // What fills the line and no queue. A queue that stays although we take less than a third is not ours.
+            let fits = most * trip / 1000, few = max(fits / 3, Double(4 * i.tcpi_maxseg))
+            crawls = late > 40 && got < most / 3 ? crawls + 1 : 0
+            return crawls == 4 ? useless() : limit(min(max(room * (late > 40 ? 0.8 : late < 20 ? 1.15 : 1), few), max(fits * 3, few)))
+        }
+        meagre = most > 90_000 && got > 0 && got < most / 3 && (!up || i.tcpi_snd_sbbytes > 30_000) ? meagre + 1 : 0
+        if meagre == 3 { _ = set(0); crawls = 0; return limit(max(most * trip / 1000, Double(4 * i.tcpi_maxseg))) }
         func poor(_ rate: Double, _ was: Double) -> Bool { rate < was / 10 || rate < 50_000 && rate < was / 4 && late < 15 }
         crawls = i.tcpi_snd_sbbytes > 30_000 && poor(out, before.out) && i.tcpi_snd_cwnd <= least || i.tcpi_rcv_wnd <= least && into > 0 && poor(into, before.in) ? crawls + 1 : 0
-        if crawls == 4 { full(); Line.useless = now + 600; log("copies: the background class is of no use on this way, not again for 10 minutes") }
+        if crawls == 4 { useless() }
     }
+    private func useless() { full(); Line.useless = ProcessInfo.processInfo.systemUptime + 600; log("copies: giving way is of no use on this way, not again for 10 minutes") }
+    private func limit(_ n: Double) { room = n; var n = Int32(n); setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &n, 4); setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &n, 4) }
     private func full() {
-        _ = set(0); behind = false
+        _ = set(0); behind = false; meagre = 0; if room > 0 { limit(4_000_000); room = 0 }
         if let i = numbers { log("copies: gave way for \(Int(ProcessInfo.processInfo.systemUptime - began.at)) s, \((i.tcpi_txbytes + i.tcpi_rxbytes - began.bytes) >> 10) KB went through meanwhile") }
     }
     /// 100: BK_SYS, the only one that gives way. 0: as any connection.
