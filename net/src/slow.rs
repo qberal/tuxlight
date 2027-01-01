@@ -3,9 +3,9 @@
 //! A copy fills the queue of the router, and the keys stand in it. Who sends one asks here before each piece, and says what has not arrived yet.
 //! While somebody works behind a queue (the Mac says so each second) no more is on its way than the line takes in one round trip. Otherwise what
 //! the line takes in a second: TCP never needs more, and a queue seen later is gone as soon. It asks for 0.6 of the speed it had at
-//! least; and now and then it tries more, for that speed may be wrong, and the queue somebody else's. If it gets too little, or the queue stays
-//! while none of our pictures move, somebody else may take what it leaves: then it is a copy like any other for five seconds. Does that bring
-//! much more, it stays one for a minute; otherwise it was right to give way, and does not ask again for a minute.
+//! least; and now and then it tries more, for that speed may be wrong, and the queue somebody else's. If it gets too little, or the queue stays,
+//! somebody else may take what it leaves (or our own pictures: while they move it waits longer). Then it is a copy like any other for five
+//! seconds. Does that bring much more, it stays one for a minute; otherwise it was right to give way, and does not ask again for a minute.
 
 use crate::Us;
 use std::collections::VecDeque;
@@ -125,6 +125,7 @@ impl Slow {
             if young && (self.got > self.speed * 1.25 || self.got == 0.) { self.found = self.found.max(now + SECOND / 2); }
             // What it takes now is the line's only once it has been like any other for a while.
             self.speed = self.got.max(self.speed * if young || now - self.held < 2 * SECOND { 1. } else { 0.9 });
+            self.knew = self.knew.max(self.speed);
         }
         // Somebody else's queue delays what arrives; a line that has become slower takes less and less of it.
         if !gives || self.got > self.speed * LEAST || self.put <= self.got * 1.03 { self.poor = now; }
@@ -135,9 +136,9 @@ impl Slow {
             self.tested = 0.;
         }
         if now < self.until || now - self.began < 5 * SECOND { (self.knew, self.owed) = (self.speed, 0.); return; }
-        // It gets 0.4 of the speed before, and the queue goes, or it is a copy like any other for a while.
+        // It gets its part, and the queue goes, or it is a copy like any other for a while. While pictures move, the queue may be theirs: nobody scrolls for long.
         let (part, time) = (self.got / self.knew, (now - before) as f64);
-        if gives && !self.moves && now > self.sure { self.owed += ((self.late + self.calm.0) / (30. + 6. / self.knew) - 1. + 3. * (0.8 - part)).min(1.) * time; }
+        if gives && now > self.sure { self.owed += ((self.late + self.calm.0) / (30. + 6. / self.knew) - 1. + 3. * (0.8 - part)).clamp(-1., 1.) * time * if self.moves { 0.25 } else { 1. }; }
         else if !gives || self.late > 40. + 6. / self.got.max(self.knew * 0.1).max(0.01) { self.owed += (0.4 - part) * time; }
         self.owed = self.owed.max(0.);
         if self.owed > 4e6 { (self.tested, self.until) = (self.long, now + 5 * SECOND); }
@@ -349,7 +350,7 @@ mod tests {
         } } }
     }
     /// It began next to somebody else's, got little, and took that for the speed of the line. Only a copy that fills the queue for a while gets its part. While our
-    /// own pictures move, the queue may be theirs: then it goes on giving way.
+    /// own pictures move, the queue may be theirs: then it takes longer to ask.
     #[test]
     fn took_little_for_all() {
         for moves in [false, true] {
@@ -362,11 +363,11 @@ mod tests {
                     if n == 0 { break; }
                     sent += n as f64;
                 }
-                if *ms > 5000 { most = most.max(sent - came); }
+                if (5000..15_000).contains(ms) { most = most.max(sent - came); }
                 came >= 15e6
             }).unwrap() as f64 / 1000.;
-            println!("took little for all, pictures {moves}: {took:.0} s, {:.0} KB on their way at most", most / 1e3);
-            if moves { assert!(most < 2e5, "{most}"); } else { assert!(took < 25., "{took}"); }
+            println!("took little for all, pictures {moves}: {took:.0} s, {:.0} KB on their way at most from 5 to 15 s", most / 1e3);
+            assert!(took < if moves { 45. } else { 25. } && (most < 2e5) == moves, "{took}, {most}");
         }
     }
     /// A radio that is never as fast as before: less than it had is no reason to fill the queue again.
