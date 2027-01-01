@@ -165,6 +165,31 @@ fn climbs() {
     }
 }
 
+/// The line takes less than the sound alone for a while. Once it is as before, the pictures are back soon too: what the sound took meanwhile is not theirs to pay.
+#[test]
+fn sound_on_a_line_too_slow() {
+    for (slow, long) in [(0.25, 20), (0.1, 20), (0.3, 60), (0.25, 120)] {
+        let mut back = vec![];
+        for seed in 1..=10 {
+            let good = way(40., 10., 0.01, 0.2, 2., 60_000);
+            let mut w = World::new(good, way(40., 10., 0.01, 0.2, 0.4, 20_000), seed);
+            w.ends[1].say(b'K', 0, &[]);
+            let from = w.now + 5_000 * MS; let over = from + long * 1_000 * MS; let end = over + 60_000 * MS;
+            let (mut beat, mut next, mut key) = (w.now, w.now, w.now); let mut seen = None;
+            while w.now < end && seen.is_none() {
+                w.net.way[1].rate = if w.now >= from && w.now < over { slow / 8. } else { good.rate };
+                if w.now >= beat { w.ends[0].play(w.now, b'S', 0, vec![0; 200]); beat += 10 * MS; }
+                if w.now >= key { w.ends[1].say(b'K', 1, &[&[0; 5]]); key += 200 * MS; }
+                if w.now >= next { if w.ends[0].unsent() == 0 { let (now, n) = (w.now, (w.ends[0].pace.budget() * 50_000.).clamp(1500., 12_000.) as usize); w.ends[0].show(now, 1, false, &[&now.to_le_bytes(), &vec![1; n]]); } next += 50 * MS; }
+                for (_, x) in w.step(beat.min(next).min(key).max(w.now + 1)) { if let Event::Message { kind: b'V', body, .. } = x && Us::from_le_bytes(body[..8].try_into().unwrap()) > over { seen = Some(w.now); } }
+            }
+            back.push(seen.map_or(f64::INFINITY, |s| (s - over) as f64 / 1e6));
+        }
+        println!("{slow} Mbit/s for {long} s : a new picture after {:.1} s, max {:.1}", q(&back, 0.5), q(&back, 1.));
+        assert!(q(&back, 1.) < 10., "{slow} Mbit/s for {long} s");
+    }
+}
+
 #[test]
 fn table() {
     println!("\n{:16} | touche -> image, en plus du trajet | defilement 6 s                                | sons perdus | image cle 400 ko", "");

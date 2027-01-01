@@ -113,7 +113,7 @@ impl Pace {
         if self.inflight == 0 { (self.first, self.delivered_at) = (now, now); }
         self.inflight += bytes;
         self.refill(now);
-        self.tokens -= bytes as f64;
+        self.tokens = (self.tokens - bytes as f64).max(-BURST);   // the sound never waits: what it takes too much is not held against the pictures for minutes
         Stamp { at: now, delivered: self.delivered, delivered_at: self.delivered_at, first: self.first, limited: self.limited_until > self.delivered }
     }
     /// Nothing left to send although there was room.
