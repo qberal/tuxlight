@@ -536,7 +536,7 @@ impl Host {
         if std::mem::replace(&mut c.busy, true) { return; }
         drop(c);
         thread::spawn(move || {
-            let mut done = None;
+            let (mut done, mut again) = (None, 5);
             loop {
                 let mut c = self.cursor();
                 let (sid, win) = c.on;
@@ -545,7 +545,12 @@ impl Host {
                 drop(c);
                 if let Some(s) = old { self.end(&s); }
                 done = Some(sid);
-                if sid != 0 && self.streams().contains_key(&sid) { let s = self.watch_cursor(sid, win); self.cursor().told = s; }
+                if sid == 0 || !self.streams().contains_key(&sid) { continue; }
+                let Some(s) = self.watch_cursor(sid, win) else { continue };
+                self.cursor().told = Some(s.clone());
+                // Mutter tells a shape once, and on a busy PC its first picture leaves before this side listens: then only places come.
+                for _ in 0..15 { if s.told.load(Relaxed) != 0 || self.cursor().on.0 != sid { break; } thread::sleep(Duration::from_millis(10)); }
+                if self.cursor().on.0 != sid { again = 5; } else if s.told.load(Relaxed) < 2 && again > 0 { (done, again) = (None, again - 1); }
             }
         });
     }
