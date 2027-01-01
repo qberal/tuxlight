@@ -125,7 +125,7 @@ fn weight(p: &Path, left: &mut u32, until: Instant) -> Option<u64> {
 /// Files for the Mac, as an archive: <place in the list>/<name>. The list of their paths comes in as JSON.
 pub fn send() -> io::Result<()> {
     let paths: Vec<String> = serde_json::from_reader(io::stdin().lock())?;
-    let mut t = tar::Builder::new(io::BufWriter::with_capacity(1 << 18, io::stdout().lock()));
+    let mut t = tar::Builder::new(io::BufWriter::with_capacity(1 << 18, crate::slow::Gentle::new(io::stdout().lock())));
     t.follow_symlinks(false);
     for (i, p) in paths.iter().enumerate() {
         let p = real(p);

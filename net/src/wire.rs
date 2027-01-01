@@ -38,7 +38,7 @@ pub struct Wire {
 
 #[derive(Default, Clone, Copy, Debug)]
 #[repr(C)]
-pub struct State { pub rtt: f64, pub best_rtt: f64, pub rate: f64, pub budget: f64, pub loss: f64, pub queue: f64, pub unsent: f64, pub silent: f64, pub up: bool, pub sure: bool }
+pub struct State { pub rtt: f64, pub best_rtt: f64, pub rate: f64, pub budget: f64, pub loss: f64, pub queue: f64, pub waiting: f64, pub unsent: f64, pub silent: f64, pub up: bool, pub sure: bool }
 
 fn plain(a: SocketAddr) -> SocketAddr { SocketAddr::new(a.ip().to_canonical(), a.port()) }
 /// As a socket for IPv4 and IPv6 writes it.
@@ -177,7 +177,7 @@ impl Wire {
     pub fn state(&self) -> State {
         let c = self.core();
         let p = &c.pace;
-        State { rtt: p.srtt as f64, best_rtt: p.min_rtt() as f64, rate: p.rate(), budget: p.budget(), loss: p.loss(), queue: p.queue() as f64, unsent: c.unsent() as f64, silent: now_us().saturating_sub(c.heard) as f64, up: c.is_up(), sure: p.sure() }
+        State { rtt: p.srtt as f64, best_rtt: p.min_rtt() as f64, rate: p.rate(), budget: p.budget(), loss: p.loss(), queue: p.queue() as f64, waiting: p.waiting() as f64, unsent: c.unsent() as f64, silent: now_us().saturating_sub(c.heard) as f64, up: c.is_up(), sure: p.sure() }
     }
     pub fn counts(&self) -> Counts { self.core().counts }
     pub fn peer(&self) -> Option<SocketAddr> { self.peer.lock().unwrap().map(plain) }

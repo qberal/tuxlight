@@ -28,6 +28,7 @@ mod proto;
 mod reader;
 mod screen;
 mod share;
+mod slow;
 mod sound;
 
 pub const EXTENSION: &str = "tuxlight@qberal.github.io";

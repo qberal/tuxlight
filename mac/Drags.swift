@@ -157,7 +157,7 @@ final class Upload {
             _ = fcntl(into.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             do { try ssh.run() } catch { log("files: \(error)"); return end(nil) }
             DispatchQueue.main.async { [self] in total = size; part = ssh; if stopped { cancel() }; tick() }
-            let tar = Archive(to: into.fileHandleForWriting) { n in DispatchQueue.main.async { [self] in sent += n } }
+            let tar = Archive(to: into.fileHandleForWriting, slow: Slow(ssh)) { n in DispatchQueue.main.async { [self] in sent += n } }
             var whole = true
             // Half an archive must not look like all of it.
             do { for u in urls { try tar.add(u) }; try tar.finish() } catch { whole = false; if !stopped { log("files: \(error.localizedDescription)") }; ssh.terminate() }
@@ -197,8 +197,8 @@ final class Upload {
 /// A tar of files and folders. macOS opens what the user drops or pastes to this process only: the tar of the system, started from
 /// here, would make it ask « Fichiers souhaite accéder au dossier Téléchargements ».
 private struct Archive {
-    let to: FileHandle, wrote: (Int) -> Void
-    init(to h: FileHandle, wrote f: @escaping (Int) -> Void) { to = h; wrote = f }
+    let to: FileHandle, slow: Slow?, wrote: (Int) -> Void
+    init(to h: FileHandle, slow s: Slow?, wrote f: @escaping (Int) -> Void) { to = h; slow = s; wrote = f }
 
     func add(_ u: URL) throws {
         let root = u.resolvingSymlinksInPath().path, name = u.lastPathComponent, fm = FileManager.default
@@ -229,7 +229,7 @@ private struct Archive {
         try write(Data(count: (512 - size % 512) % 512))
         return false
     }
-    private func write(_ d: Data) throws { try to.write(contentsOf: d) }
+    private func write(_ d: Data) throws { try slow?.write(d, to: to) ?? to.write(contentsOf: d) }
 
     private func header(_ name: String, _ size: Int, _ s: stat, _ kind: Character) -> Data {
         var d = Data()

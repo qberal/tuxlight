@@ -10,6 +10,7 @@
 //!
 //!   core.rs   one end, without a socket or a clock: packets and times in, packets and messages out
 //!   pace.rs   how fast
+//!   slow.rs   copies through SSH, which give way to all this
 //!   wire.rs   sockets, threads, and the packets of the small apps of the Mac that go through Tuxlight itself
 //!   ffi.rs    the same for Swift
 //!   files.rs  between macOS and the folder of the PC, which SSH carries: nothing to do with the rest
@@ -22,6 +23,7 @@ pub mod files;
 pub mod pace;
 #[cfg(test)]
 mod sim;
+pub mod slow;
 pub mod wire;
 
 /// Microseconds of a clock that never goes back.

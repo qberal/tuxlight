@@ -80,6 +80,7 @@ final class Link {
             case 2: link.end("the PC said goodbye", way)
             default:
                 let d = n > 0 ? Data(bytes: p!, count: n) : Data()
+                if kind == 0x56 || kind == 0x73 { link.locked { link.moved += 1 } }   // V, s
                 way.lock.lock()
                 if !way.open { way.held.append((kind, sid, d)); return way.lock.unlock() }
                 way.lock.unlock()
@@ -130,7 +131,7 @@ final class Link {
         let fd = i.fileHandleForWriting.fileDescriptor, rfd = o.fileHandleForReading.fileDescriptor
         _ = fcntl(fd, F_SETNOSIGPIPE, 1)
         writer.sync { out = fd }
-        locked { way = nil; ended = false }
+        locked { way = nil; ended = false }; elsewhere(); Slow.listen()
         DispatchQueue.global(qos: .userInitiated).async { _ = Link.name }
         let t = Thread { [self] in
             while let h = Link.read(rfd, 9) {
@@ -168,6 +169,7 @@ final class Link {
     }
     /// SSH notices by itself that nothing comes any more; for UDP we do.
     private func watch(_ p: Process) {
+        if p === process, let s = state, s.silent < 1e6 { Slow.near = s.best_rtt < 10_000; crowd() }
         guard p === process, !locked({ ended }) else { return }
         var soon = false
         if let v = locked({ way?.up == true ? way : nil }) {
@@ -231,6 +233,32 @@ final class Link {
         do { try q.run() } catch { Darwin.close(f) }
     }
 
+    /// The last key or click here, or picture of something that moves; pictures and sounds of this second; the last key; when something moved though nobody typed.
+    private var used = 0.0, moved = 0, typed = 0.0, moving = 0.0
+    /// The shortest round trip on this network, and since when we are on it: the transport forgets its own after 20 s, a copy may last for hours.
+    private var best = Double.infinity, since = 0.0
+    /// The queue of the line in ms, four times a second; when it was last said.
+    private var queues: [Double] = [], looks = false, said: Double?, told: Bool?
+    func elsewhere() { best = .infinity; since = ProcessInfo.processInfo.systemUptime; queues = []; said = nil; told = nil }
+    /// Copies fill the queue of the router, and keys and pictures wait in it. While this app is in use they are asked to give way, every second.
+    private func crowd() {
+        let now = ProcessInfo.processInfo.systemUptime
+        locked { if moved > 9 { used = now; if now - typed > 2 { moving = now } }; moved = 0 }   // a cursor that blinks does not count
+        if told != Slow.on { told = Slow.on; send("g") { [on = Slow.on] in if on { $0.append(Data("0 0 0".utf8)) } } }   // may the PC hold copies back?
+        if !looks { looks = true; look() }
+    }
+    private func look() {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard Slow.on, let s = state, locked({ now - used < 8 }) else { looks = false; queues = []; said = nil; return }
+        if now - since > 21 { best = min(best, s.best_rtt) }
+        // The shortest of a whole second: a network that trembles, or a radio that was away for a moment, is no queue.
+        queues = queues.suffix(3) + [(s.waiting + s.best_rtt - min(best, s.best_rtt)) / 1000]
+        if queues.count == 4, let late = queues.min(), said.map({ now - $0 > 0.95 }) ?? (late > 30) { said = now
+            let t = "\(Int(late)) \(Int(min(best, s.best_rtt) / 1000) + 1) \(locked { now - moving < 2 } ? 1 : 0)"; Signal.giveWay.send(t); send("g") { $0.append(Data(t.utf8)) }   // to our own copies, and to those of the PC
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.look() }
+    }
+
     func stop() {
         guard process != nil else { return }
         writer.async { [self] in write(Data([0, 0, 0, 0, 0x7a, 0, 0, 0, 0])) }
@@ -259,6 +287,7 @@ final class Link {
 
     func send(_ type: Character, _ sid: UInt32 = 0, hand: Bool = false, _ build: (inout Data) -> Void = { _ in }) {
         var body = Data(); build(&body)
+        if "MBKA".contains(type) { locked { used = ProcessInfo.processInfo.systemUptime; if type == "K" { typed = used } } }
         if dumpDir != nil, "MBKAFR".contains(type) { log("send \(type) \(sid) \(body.map { String(format: "%02x", $0) }.joined())") }
         // What a hand does in a window that says it is away is lost, as without a connection; except letting go of a key or a button, and where.
         let hand = hand || type == "A" || "KB".contains(type) && body.last != 0

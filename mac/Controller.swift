@@ -475,7 +475,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     }
     /// The Mac woke up, or is on another network: no waiting for the next try, nor for SSH to notice that its connection is dead.
     private func hurry() {
-        retry = 0.5
+        retry = 0.5; link.elsewhere()
         if let a = again { a.cancel(); again = nil; tried = ProcessInfo.processInfo.systemUptime; connect(after: separate || isMain || quiet ? 0 : 30); return }
         let asked = ProcessInfo.processInfo.systemUptime
         if !connected { if asked - tried > 2 { link.stop() }; return }   // a try from before

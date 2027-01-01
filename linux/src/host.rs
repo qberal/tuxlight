@@ -364,6 +364,7 @@ impl Host {
                 b'D' => { let (bus, w, h, s) = (self.bus.clone(), f.u16()? as u32, f.u16()? as u32, f.u8()? as u32); thread::spawn(move || screen::want(&bus, w, h, s)); }
                 b'm' => self.order(Cmd::Mic(f.u8()? != 0)),
                 b'U' | b'v' => self.order(Cmd::Voice(p.to_vec(), kind == b'v')),
+                b'g' => crate::slow::told(p),
                 b'P' => send(b'P', 0, &[&p[..p.len().min(8)], &now_us().to_le_bytes()]),
                 _ => {}
             }
