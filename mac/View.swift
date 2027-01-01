@@ -12,7 +12,7 @@ class RemoteView: NSView, NSTextInputClient {
     private(set) var coded = CGSize.zero
     var frameSize_ = CGSize.zero
     private var decoder = Decoder(), needKey = true, decoding: UInt32 = 0   // on the queue
-    private let queue: DispatchQueue
+    let queue: DispatchQueue
     private(set) var cursor = NSCursor.arrow
     /// Pixels of the PC in a point of the Mac (the desktop counts in pixels), and of the picture: half on a Mac screen that has fewer.
     var density: CGFloat = 1
@@ -158,7 +158,7 @@ class RemoteView: NSView, NSTextInputClient {
         if dx != 0 || dy != 0 { app.link.send("A", sid) { $0.put(dx); $0.put(dy); $0.put(source) } }
         guard precise, e.phase == .ended || e.phase == .cancelled || e.momentumPhase == .ended else { return }
         // macOS sends its own momentum after the fingers lift; only tell GNOME once it is really over.
-        let end = DispatchWorkItem { [self] in app.link.send("A", sid) { $0.put(Float(0)); $0.put(Float(0)); $0.put(UInt8(5)) } }
+        let end = DispatchWorkItem { [weak self] in if let self { app.link.send("A", sid) { $0.put(Float(0)); $0.put(Float(0)); $0.put(UInt8(5)) } } }   // the view holds it
         endScroll = end; DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: end)
     }
     private var pinch = 0.0

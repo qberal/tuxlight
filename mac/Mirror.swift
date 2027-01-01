@@ -256,6 +256,9 @@ final class Mirror: RemoteView, NSWindowDelegate {
         gone = true; releaseButtons(); checking?.cancel(); wanted = nil
         if let p = window_.sheetParent { p.endSheet(window_) }
         NotificationCenter.default.removeObserver(self); window_.parent?.removeChildWindow(window_); window_.delegate = nil; window_.orderOut(nil); window_.close()
+        // The window holds its view and the view its window, with the last pictures and the decoder: apart, once it has faded out and nothing is left to decode.
+        let last = DispatchWorkItem {}; held = []; queue.asyncAfter(deadline: .now() + 3, execute: last)
+        last.notify(queue: .main) { [window_] in window_.contentView = nil }
     }
 
     // MARK: Pictures
