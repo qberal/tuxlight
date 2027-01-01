@@ -4,12 +4,19 @@ import SwiftUI
 
 // MARK: - The launcher: open windows and programs of the PC, one shortcut away
 
+/// Apart from the catalog: they come one by one from the PC, and each would have the whole launcher drawn again.
+@Observable final class Pictures {
+    var previews: [UInt64: NSImage] = [:]
+    var icons: [String: NSImage] = [:]
+}
+
 /// What the launcher and the menu bar show; kept up to date by the controller.
 final class Catalog: ObservableObject {
     @Published var windows: [RemoteWindow] = []
     @Published var programs: [RemoteApp] = []
-    @Published var previews: [UInt64: NSImage] = [:]
-    @Published var icons: [String: NSImage] = [:]
+    let pictures = Pictures()
+    var previews: [UInt64: NSImage] { get { pictures.previews } set { pictures.previews = newValue } }
+    var icons: [String: NSImage] { get { pictures.icons } set { pictures.icons = newValue } }
     @Published var status: String?   // why there is nothing to show
     @Published var query = "" { didSet { if query != oldValue { selected = 0 } } }
     @Published var selected = 0
@@ -202,9 +209,9 @@ private struct LauncherView: View {
     private func grid(_ n: Int, _ gap: CGFloat, @ViewBuilder _ c: () -> some View) -> some View { LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: gap, alignment: .top), count: n), spacing: gap, content: c) }
 
     /// what: its window or program; a view that kept the place of another would show the old picture.
-    private func card(_ i: Int, _ what: String, @ViewBuilder _ c: () -> some View) -> some View {
+    private func card(_ i: Int, _ what: String, @ViewBuilder _ c: @escaping () -> some View) -> some View {
         Button { open(i) } label: {
-            c().frame(maxWidth: .infinity).padding(8)
+            Inside(content: c).frame(maxWidth: .infinity).padding(8)
                 .background(RoundedRectangle(cornerRadius: 12).fill(i == catalog.selected ? Color.accentColor.opacity(0.28) : i == over ? Color.primary.opacity(0.07) : .clear))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(i == catalog.selected ? Color.accentColor.opacity(0.75) : .clear, lineWidth: 1.5))
                 .contentShape(Rectangle())
@@ -242,6 +249,12 @@ private struct LauncherView: View {
             RoundedRectangle(cornerRadius: s * 0.22).fill(.gray.gradient).overlay { Image(systemName: "macwindow").resizable().aspectRatio(contentMode: .fit).foregroundStyle(.white).padding(s * 0.22) }.padding(s * 0.05).frame(width: s, height: s)
         }
     }
+}
+
+/// What is in a card, a view of its own: the only one that looks at the pictures, so the only one drawn again when they change.
+private struct Inside<Content: View>: View {
+    let content: () -> Content
+    var body: some View { content() }
 }
 
 private struct Glass: ViewModifier {
