@@ -309,7 +309,7 @@ mod tests {
         } }
     }
     /// Any line, and anything said about it: a copy takes 2.5 times as long at most, 4.5 times if that is nonsense, and ten seconds. Of 100,000 (RUNS, SEED)
-    /// four took longer, all next to somebody else's copy: two with the truth said (4.3 times at most), two with nonsense (6.5 times).
+    /// six took longer: four next to somebody else's copy, two behind a queue of others on a line that stops for seconds. 4.6 times at most, with nonsense 6.5.
     #[test]
     fn never_much_slower() {
         let (n, seed) = (std::env::var("RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(150u64), std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1u64));
