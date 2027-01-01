@@ -1,4 +1,4 @@
-"""What the Mac needs to look native: menu contents, cursor names, dialogs, title bar buttons. argv[1]: edge | gtk | shell"""
+"""What the Mac needs to look native: menu contents, cursor names, dialogs, title bar buttons. argv[1]: edge | gtk | dialogs | shell"""
 import sys, os; part = sys.argv[1]; HERE = os.path.dirname(os.path.abspath(__file__))
 src = open(HERE + "/test_host.py").read().replace('"/host.log"', f'"/native-{part}.log"'); open(HERE + f"/../out/native-{part}.log", "w").close(); exec(src[:src.index('\nopen(OUT')])
 def ev(js): return subprocess.run(["gdbus", "call", "--session", "-d", "org.gnome.Shell", "-o", "/org/gnome/Shell", "-m", "org.gnome.Shell.Eval", js], capture_output=True, text=True).stdout
@@ -37,6 +37,15 @@ if part == "gtk":
             try: out = z.communicate(timeout=3)[0]; check("   reponse", ("sésame" in out) if f else z.returncode is not None, (b["text"], z.returncode, out))
             except subprocess.TimeoutExpired: check("   reponse", False, "zenity attend toujours"); z.kill()
         else: z.kill()
+if part == "dialogs":   # the Mac shows nothing of a dialog before it knows: more than a question must not wait for one, nor what never came on the bus
+    for sid, env, name in ((1, [], "liste"), (2, ["GTK_A11Y=none"], "dialogue muet, des le deuxieme")):
+        z = subprocess.Popen(["env", *env, "gjs", HERE + "/sheets.js"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); f = h.wait(lambda: next((x for x in h.windows if x["title"] == "Feuilles"), None), 10); took = []
+        h.send("O", sid, struct.pack("<Q", f["id"])); h.wait(lambda: h.frames.get(sid)); h.send("F", sid); time.sleep(.6)
+        for turn in range(5):
+            n = len(h.said); h.key(57); d = h.wait(lambda: next((x for x in h.windows if x["title"] == "Une feuille"), None)); t = time.monotonic()
+            a = h.wait(lambda: next(((at, o) for at, o in h.said[n:] if d and o.get("dialog") == d["id"]), None)); took.append(round((a[0] - t) * 1000) if a and a[1]["form"] is None else 9999)
+            if d: h.send("Q", 0, struct.pack("<Q", d["id"])); h.wait(lambda: not any(x["title"] == "Une feuille" for x in h.windows)); time.sleep(.3)
+        check(name + ": montre sans attendre", st.median(took[1:]) < 200, took); z.kill(); h.wait(lambda: not any("Feuilles" in x["title"] for x in h.windows))
 if part == "shell":
     was = layout(); h.send("N", 0, b"\1"); time.sleep(.4); check("boutons a gauche", "close,minimize,maximize:" in layout(), (was, layout()))
     ev("""import('resource:///org/gnome/shell/ui/modalDialog.js').then(M => { const d = new M.ModalDialog(), St = imports.gi.St; const p = new St.PasswordEntry({hint_text: 'Mot de passe', width: 300}); globalThis.reponse = '';

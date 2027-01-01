@@ -74,6 +74,7 @@ struct State {
     expanding: Option<(u64, Instant)>, // the item whose submenu the Mac is waiting for
     alerts: HashMap<Ref, u64>, // questions inside a window that the Mac is showing -> key
     fresh: Vec<Ref>, // children just added in GTK 4 windows
+    unheard: HashSet<(i32, String)>, // dialogs (process, title) that never came on the accessibility bus
     only: Option<String>, // the one program this Mac app shows
     wanted: VecDeque<u64>, // windows whose preview is still to be made; the first one is being made
 }
@@ -319,13 +320,13 @@ impl Reader {
 
     // ------------------------------------------------------------ dialogs
 
-    /// Texts, fields, buttons, in order; None when there is more than a simple question in there.
-    fn form(&self, t: &Tree) -> Option<Vec<Json>> {
+    /// Texts, fields, buttons, in order. Err: no simple question, and whether there is too much in there for it to become one.
+    fn form(&self, t: &Tree) -> Result<Vec<Json>, bool> {
         let order = t.order();
         let pushes: Vec<usize> = order.iter().copied().filter(|n| { let n = &t.0[*n]; n.role == role::PUSH && n.has(Is::Showing) && !n.name.is_empty() }).collect();
         // The close button of the title bar: alone in its corner while other buttons exist.
         let frame = |i: usize| pushes.len() > 1 && ["Fermer", "Close"].contains(&t.0[i].name.as_str()) && !pushes.iter().any(|p| *p != i && t.0[*p].parent == t.0[i].parent);
-        let (mut out, mut texts): (Vec<(&str, Json)>, Vec<&str>) = (vec![], vec![]);
+        let (mut out, mut texts, mut nameless): (Vec<(&str, Json)>, Vec<&str>, bool) = (vec![], vec![], false);
         for i in order {
             let n = &t.0[i];
             if i == 0 || !n.has(Is::Showing) || (n.role == role::PUSH && frame(i)) { continue; }
@@ -338,12 +339,12 @@ impl Reader {
             match n.role {
                 role::LABEL | role::STATIC | role::HEADING => if !n.name.is_empty() && !texts.contains(&n.name.as_str()) { texts.push(&n.name); out.push(("text", json!({"kind": "text", "text": n.name}))); },
                 r if role::BUTTONS.contains(&r) => {
-                    if n.name.is_empty() { return None; }
+                    if n.name.is_empty() { nameless = true; }
                     out.push(("button", json!({"kind": "button", "key": self.handle(&n.at), "text": n.name, "enabled": n.has(Is::Sensitive), "main": n.has(Is::Default)})));
                 }
                 role::CHECK_BOX | role::RADIO => out.push(("check", json!({"kind": "check", "key": self.handle(&n.at), "text": n.name, "checked": n.has(Is::Checked)}))),
                 role::PASSWORD | role::ENTRY | role::TEXT if n.has(Is::Sensitive) => out.push(("entry", json!({"kind": "entry", "key": self.handle(&n.at), "text": n.name, "secret": n.role == role::PASSWORD, "value": ""}))),
-                r if role::CONTENT[..9].contains(&r) => return None,
+                r if role::CONTENT[..9].contains(&r) => return Err(true),
                 _ => {}
             }
         }
@@ -351,7 +352,8 @@ impl Reader {
         let hidden = out.iter().any(|(k, e)| *k == "entry" && e["secret"] == true);
         if !hidden && out.iter().any(|(_, e)| e["text"].as_str().is_some_and(|t| self.secret.is_match(t))) && let Some((_, e)) = out.iter_mut().rfind(|(k, _)| *k == "entry") { e["secret"] = true.into(); }
         let count = |w: &str| out.iter().filter(|(k, _)| *k == w).count();
-        ((1..=4).contains(&count("button")) && out.len() <= 14 && count("text") > 0).then(|| out.into_iter().map(|(_, e)| e).collect())
+        if count("button") > 4 || out.len() > 14 { return Err(true); }
+        if !nameless && count("button") > 0 && count("text") > 0 { Ok(out.into_iter().map(|(_, e)| e).collect()) } else { Err(false) }
     }
 
     /// GTK 4 shows its questions inside the window: no new window, only this event.
@@ -364,7 +366,7 @@ impl Reader {
         if [0, role::APPLICATION].contains(&self.role(&parent).await) { return; } // a window of its own, see question()
         sleep(Duration::from_millis(60)).await;
         let t = self.read(&at, 16, 120).await;
-        let Some(form) = self.form(&t).filter(|_| t.0[0].has(Is::Showing)) else { return };
+        let Some(form) = self.form(&t).ok().filter(|_| t.0[0].has(Is::Showing)) else { return };
         if self.st.borrow().alerts.contains_key(&at) { return; }
         let key = self.handle(&at);
         let pid = self.pid(&at.0).await;
@@ -380,21 +382,31 @@ impl Reader {
         join_all(all.iter().zip(pids).filter(|(_, p)| *p == pid).map(|(a, _)| self.ask::<Vec<Ref>>(a, ACC, "GetChildren"))).await.into_iter().flatten().flatten().collect()
     }
 
-    /// A dialog window appeared: a simple question becomes a Mac one.
-    async fn question(self: Me, w: Window) {
+    /// A dialog window appeared: a simple question becomes a Mac one. The Mac shows nothing until it knows, so what is certain is
+    /// said at once: more than a question does not become one, and what never came on the bus is not waited for a second time.
+    async fn question(self: Me, w: Window, alone: bool) {
+        let (it, mut said) = ((w.pid, w.title.clone()), false);
         for left in (0..6).rev() {
             let all = self.windows_of(w.pid).await;
             let me = &self;
             let told = join_all(all.iter().map(|r| async move { tokio::join!(me.role(r), me.name(r)) })).await;
             let pick = all.iter().zip(&told).rfind(|(_, (r, _))| [role::ALERT, role::DIALOG].contains(r)).or_else(|| all.iter().zip(&told).rfind(|(_, (_, n))| !w.title.is_empty() && *n == w.title));
-            if let Some((r, _)) = pick {
+            if let Some((r, (_, name))) = pick {
+                if left < 5 { self.st.borrow_mut().unheard.remove(&it); }   // it only takes its time
+                if said { return; }
                 let t = self.read(r, 18, 160).await;
                 let form = self.form(&t);
-                if form.is_some() || left == 0 { return say(json!({"dialog": w.id, "form": form, "title": t.0[0].name})); }
+                // Another window may have been read, while ours is still to come.
+                let ours = alone && name.trim() == w.title.trim();
+                if form.is_ok() || form == Err(true) && ours || left == 0 { return say(json!({"dialog": w.id, "form": form.ok(), "title": t.0[0].name})); }
+            } else if !said && self.st.borrow().unheard.contains(&it) {
+                said = true;
+                say(json!({"dialog": w.id, "form": null}));
             }
             sleep(Duration::from_millis(60)).await;
         }
-        say(json!({"dialog": w.id, "form": null}));
+        self.st.borrow_mut().unheard.insert(it);
+        if !said { say(json!({"dialog": w.id, "form": null})); }
     }
 
     // ------------------------------------------------------------ windows of the extension
@@ -411,7 +423,10 @@ impl Reader {
             ids.insert(w.id);
             let me = self.clone();
             if w.popup && s.seen_popups.insert(w.id) && w.kind != "tooltip" && self.a11y.is_some() { spawn_local(me.popup(w.clone())); }
-            else if ["modal", "dialog"].contains(&w.kind.as_str()) && self.a11y.is_some() && s.seen_dialogs.insert(w.id) { spawn_local(me.question(w.clone())); }
+            else if ["modal", "dialog"].contains(&w.kind.as_str()) && self.a11y.is_some() && s.seen_dialogs.insert(w.id) {
+                let alone = !all.iter().any(|o| o.id != w.id && o.pid == w.pid && o.title.trim() == w.title.trim());
+                spawn_local(me.question(w.clone(), alone));
+            }
         }
         s.seen_dialogs.retain(|i| ids.contains(i));
         s.seen_popups.retain(|i| ids.contains(i));
