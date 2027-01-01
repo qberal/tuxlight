@@ -75,6 +75,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - At the start of a drag GNOME itself announces "no type, no action, no type": that is not the program refusing. A program coming out of the swap can take seconds to answer; as long as it said nothing we wait 4 s, and 1.6 s if it said no. A yes must hold for 100 ms: a browser gives it before its page does.
 - A program only says it wants something after the pointer moved; the host moves it by one pixel meanwhile. File managers are only offered "move" for what was just sent, otherwise a copy stays behind.
 - From the PC to a Mac app: the small apps do not have the right to network volumes, so macOS silently removes the address of a file of the mounted folder from a drag. The file is fetched (`Fetch`) or promised (`Promise`). Offer `.copy` only: with `.link` the Finder makes an alias.
+- What is dragged from outside the home folder (a USB disk) is told by its whole path and fetched from there: copying it first made the Mac wait for the whole file, at each drag. Two things are still copied: a file of /tmp, since Firefox, Thunderbird or Evince make one for the drag and remove it afterwards, and what opens on the Mac, which goes through the mounted home folder.
 - Reading a file the user drops is only allowed to the app itself: a `tar` it starts brings up a permission question and blocks. Hence `Archive`.
 - An app started from the terminal has the rights of the terminal and hides these two defects: try with the installed app and the real mouse.
 

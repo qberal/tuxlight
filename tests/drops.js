@@ -6,7 +6,7 @@ app.connect('activate', () => {
     const w = new Gtk.ApplicationWindow({application: app, title: 'Depots', default_width: 700, default_height: 450}), row = new Gtk.Box({homogeneous: true});
     const left = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, homogeneous: true}), right = new Gtk.Label({label: 'déposer ici'});
     const give = (label, make) => { const l = new Gtk.Label({label}), s = new Gtk.DragSource({actions: Gdk.DragAction.COPY}); s.connect('prepare', make); s.connect('drag-cancel', (_s, _d, why) => { w.title = `Depots annule ${why}`; return false; }); s.connect('drag-end', (_s, _d, del) => { w.title += ' fin'; }); l.add_controller(s); left.append(l); };
-    give('un fichier', () => Gdk.ContentProvider.new_for_bytes('text/uri-list', new GLib.Bytes(GLib.filename_to_uri(GLib.getenv('TL_GIVE') ?? '/etc/hostname', null) + '\r\n')));
+    give('un fichier', () => Gdk.ContentProvider.new_for_bytes('text/uri-list', new GLib.Bytes((GLib.getenv('TL_GIVE') ?? '/etc/hostname').split('|').map(f => GLib.filename_to_uri(f, null) + '\r\n').join(''))));
     give('un texte', () => { const v = new GObject.Value(); v.init(GObject.TYPE_STRING); v.set_string('bonjour du PC'); return Gdk.ContentProvider.new_for_value(v); });
     const t = Gtk.DropTarget.new(Gdk.FileList.$gtype, Gdk.DragAction.COPY | Gdk.DragAction.MOVE);
     t.connect('enter', () => { w.title = 'Depots survol'; return Gdk.DragAction.COPY; });

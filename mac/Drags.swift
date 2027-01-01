@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 // MARK: - Drag and drop between the two machines
 
 struct DragSaid: Codable { var started: Bool?, wanted: Bool?, dropped: Bool?, over: Bool? }
-/// Something taken in a window of the PC: files (paths from its home folder), addresses, text.
+/// Something taken in a window of the PC: files (paths from its home folder, whole ones for what is elsewhere), addresses, text.
 struct Dragged: Codable { var files: [String]?, urls: [String]?, text: String?, size: Int?; var empty: Bool { files?.isEmpty != false && urls?.isEmpty != false && text?.isEmpty != false } }
 
 /// Marks what comes from the PC, with the path of the file, for when it goes back there.
