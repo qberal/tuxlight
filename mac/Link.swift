@@ -41,7 +41,8 @@ final class Link {
     /// UDP, once SSH has introduced the two ends (see ../net). SSH stays open beside it, and is what is left when nothing else goes through.
     private final class Way {
         let wire: UnsafeRawPointer, lock = NSLock()
-        var open = false, held: [(UInt8, UInt32, Data)] = [], up = false, context: UnsafeMutableRawPointer?
+        var open = false, held: [(UInt8, UInt32, Data)] = [], up = false, since = UInt64.max, context: UnsafeMutableRawPointer?
+        var alone = false   // something said over UDP was answered there: neither end waits for SSH any more
         init(_ w: UnsafeRawPointer) { wire = w }
         deinit { tuxlight_free(wire) }
         var state: TuxlightState { tuxlight_state(wire) }
@@ -81,6 +82,7 @@ final class Link {
                 way.lock.lock()
                 if !way.open { way.held.append((kind, sid, d)); return way.lock.unlock() }
                 way.lock.unlock()
+                if kind == 0x50, !way.alone, d.count > 7 { link.locked { way.alone = d.get(0, as: UInt64.self) > way.since } }
                 if link.away { DispatchQueue.main.async { link.wait(false) } }
                 link.onMessage?(kind, sid, d)
             }
@@ -97,7 +99,7 @@ final class Link {
     /// Its thread stops, and nobody needs it any more a moment later.
     private func close(_ v: Way) { tuxlight_close(v.wire); DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let c = v.context { v.context = nil; Unmanaged<Heard>.fromOpaque(c).release() } } }
     /// Packets go through both ways: the last thing said through SSH, and from now on everything over there.
-    private func up(_ v: Way) { writer.async { [self] in guard locked({ way === v }) else { return }; write(Data([0, 0, 0, 0, 0x79, 0, 0, 0, 0])); locked { v.up = true }; let s = v.state; log("over UDP, \(String(format: "%.1f", s.best_rtt / 1000)) ms") } }
+    private func up(_ v: Way) { writer.async { [self] in guard locked({ way === v }) else { return }; write(Data([0, 0, 0, 0, 0x79, 0, 0, 0, 0])); locked { v.up = true; v.since = nowMicros() }; let s = v.state; log("over UDP, \(String(format: "%.1f", s.best_rtt / 1000)) ms") } }
     /// The PC has nothing more to say through SSH: what came over UDP meanwhile, then the rest as it comes.
     private func opened() {
         guard let v = locked({ way }) else { return }
@@ -142,7 +144,7 @@ final class Link {
             withExtendedLifetime((i, o)) {}
             p.terminate(); p.waitUntilExit()
             guard p === process else { return }   // another one has started since
-            if locked({ way?.up == true && !ended }) { return log("SSH is gone (\(p.terminationStatus)), UDP goes on") }
+            if locked({ way?.up == true && way!.alone && !ended }) { return log("SSH is gone (\(p.terminationStatus)), UDP goes on") }
             end("link closed (\(p.terminationStatus))", nil)
         }
         t.qualityOfService = .userInteractive; t.start()
@@ -168,7 +170,7 @@ final class Link {
         guard p === process, !locked({ ended }) else { return }
         var soon = false
         if let v = locked({ way?.up == true ? way : nil }) {
-            let s = v.state.silent / 1e6, keep = s > 1 && Link.shares, yes = keep ? Link.answered : .infinity, asked = yes < min(s - 1, 5)   // SSH, a second after the last word through UDP
+            let s = v.state.silent / 1e6, keep = s > 1 && locked({ v.alone }) && Link.shares, yes = keep ? Link.answered : .infinity, asked = yes < min(s - 1, 5)   // SSH, a second after the last word through UDP
             if s < 1 { wait(false); if Link.failures > 0 { Link.failures = 0 } }
             // Without SSH beside it the other end may be gone as well: it says something every second.
             let most = p.isRunning ? 5 : 3.5
@@ -196,9 +198,9 @@ final class Link {
     /// The PC did not answer when it was called 2.5 s ago, after a sleep or on another network. `old`: how long ago it last did, the sleep included.
     /// A night or a lunch is as good a moment as any for a new session.
     func doubt(_ old: Duration, online: Bool) {
-        let yes = Link.answered, alone = state == nil || !Link.shares, over = alone || old > .seconds(600)
+        let yes = Link.answered, new = !locked({ way?.up == true && way!.alone }) || !Link.shares, over = new || old > .seconds(600)
         // Without a network the shared connection may still be good once there is one, and another needs a login.
-        if Link.master != nil, alone || yes > 2.5 && (over || online) { Link.renewMaster() }
+        if Link.master != nil, new || yes > 2.5 && (over || online) { Link.renewMaster() }
         if over || yes > 1 && yes < 2.5 { stop() } else { wait(true); Link.ask() }
     }
 
