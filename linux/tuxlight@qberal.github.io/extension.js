@@ -104,6 +104,14 @@ function frameOf(w) {
     return f.width > 0 && f.height > 0 ? f : w.get_buffer_rect();
 }
 
+// What a picture of a window depends on besides its content, and 'damaged' does not tell: sizes, a subsurface that moves
+// or goes, an effect or an animation of GNOME.
+function shapeOf(actor) {
+    const r = actor.get_transformed_extents();
+    return [r.get_x(), r.get_y(), r.get_width(), r.get_height(), actor.visible, actor.opacity, actor.get_resource_scale(),
+        actor.get_effects().map(e => e.enabled && e.brightness?.to_string()), actor.get_children().map(shapeOf)];
+}
+
 export default class TuxlightExtension extends Extension {
     get Source() {
         return SOURCE;
@@ -117,6 +125,8 @@ export default class TuxlightExtension extends Extension {
     enable() {
         this._windows = new Map();
         this._healed = new WeakSet();
+        this._looks = new Map();
+        this._askers = new Map();
         this._idle = 0;
         this._late = null;
         this._titled = 0;
@@ -220,6 +230,8 @@ export default class TuxlightExtension extends Extension {
         for (const [w, ids] of this._windows)
             ids.forEach(id => w.disconnect(id));
         this._windows.clear();
+        this._looks.forEach(l => l.over());
+        this._askers.clear();
         const group = Main.layoutManager.modalDialogGroup;
         group.disconnectObject(this);
         for (const d of group.get_children()) {
@@ -265,6 +277,7 @@ export default class TuxlightExtension extends Extension {
                 this._windows.get(w)?.forEach(id => w.disconnect(id));
                 this._windows.delete(w);
                 this._shadows.delete(w);
+                this._looks.get(w)?.over();
                 this._setBig(w, false);
                 this._changed();
             }),
@@ -623,7 +636,34 @@ export default class TuxlightExtension extends Extension {
             .map(i => ({id: i.get_id(), name: i.get_name(), icon: i.get_icon()?.to_string() ?? ''})));
     }
 
-    // What a window looks like now, without its shadow, minimized or not. Empty when GNOME has no picture of it.
+    // The same object as long as a window looks the same. While the overview is open GNOME draws a dimmed one less sharp.
+    _look(w, actor, ...rects) {
+        const shape = JSON.stringify([Main.overview.visible, rects.map(r => [r.x, r.y, r.width, r.height]), shapeOf(actor)]), old = this._looks.get(w);
+        if (old?.shape === shape)
+            return old;
+        old?.over();
+        const id = actor.connect('damaged', () => look.over());
+        const look = {shape, over: () => {
+            actor.disconnect(id);
+            this._looks.delete(w);
+        }};
+        this._looks.set(w, look);
+        return look;
+    }
+
+    // The looks this program has a picture of. The Mac throws away the one of a window that leaves its list for a moment, and
+    // does not say so: forgotten after 10 s without a question, so when the launcher opens again, and every 30 s while it stays.
+    _given(who) {
+        const now = GLib.get_monotonic_time() / 1e6;
+        this._askers.forEach((a, k) => (now - a.last > 10 || now - a.first > 30) && this._askers.delete(k));
+        const asker = this._askers.get(who) ?? {first: now, has: new WeakSet()};
+        asker.last = now;
+        this._askers.set(who, asker);
+        return asker.has;
+    }
+
+    // What a window looks like now, without its shadow, minimized or not. Empty when GNOME has no picture of it, or when the
+    // one who asks has it already: the launcher wants all of them every 3 s, and a full-size PNG of each is a lot of work.
     async PreviewAsync([id], invocation) {
         let bytes = new Uint8Array();
         try {
@@ -631,6 +671,9 @@ export default class TuxlightExtension extends Extension {
             const actor = w.get_compositor_private();
             if (w.minimized)
                 actor.set_position(b.x, b.y);  // GNOME's animation leaves it where it ended; showing the window again resets it
+            const look = this._look(w, actor, f, b), given = this._given(invocation.get_sender());
+            if (given.has(look))
+                return;
             const texture = actor.paint_to_content(null).get_texture();
             const k = texture.get_width() / b.width, stream = Gio.MemoryOutputStream.new_resizable();
             const [x, y] = [(f.x - b.x) * k, (f.y - b.y) * k].map(Math.round);
@@ -638,10 +681,12 @@ export default class TuxlightExtension extends Extension {
                 Math.min(Math.round(f.height * k), texture.get_height() - y), 1, null, 0, 0, 1, stream);
             stream.close(null);
             bytes = stream.steal_as_bytes().toArray();
+            given.add(look);
         } catch (e) {
             console.debug(`Tuxlight: no preview of ${id}: ${e}`);
+        } finally {
+            invocation.return_value(new GLib.Variant('(ay)', [bytes]));
         }
-        invocation.return_value(new GLib.Variant('(ay)', [bytes]));
     }
 
     // While a Mac shows our windows, their buttons go to the left, where the Mac draws its own over them.

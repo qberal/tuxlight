@@ -75,6 +75,7 @@ struct State {
     alerts: HashMap<Ref, u64>, // questions inside a window that the Mac is showing -> key
     fresh: Vec<Ref>, // children just added in GTK 4 windows
     only: Option<String>, // the one program this Mac app shows
+    wanted: VecDeque<u64>, // windows whose preview is still to be made; the first one is being made
 }
 
 struct Reader { a11y: Option<Connection>, session: Connection, st: RefCell<State>, heard: Notify, accel: regex_lite::Regex, secret: regex_lite::Regex, theme: String }
@@ -470,8 +471,14 @@ impl Reader {
             std::thread::spawn(move || for a in all.iter().filter_map(Json::as_str) { if let (_, Some(png)) = apps::icon(a, 128, &theme) { say_later(json!({"small": a, "png": BASE64_STANDARD.encode(png)})); } });
         } else if has("preview") {
             let width = o["width"].as_u64().unwrap_or(480) as u32;
-            for id in list("preview").iter().filter_map(Json::as_u64) {
-                let Some(png) = self.shell::<Vec<u8>>("Preview", &(id,)).await else { continue };
+            // One round at a time, however slow GNOME is: what is asked meanwhile waits its turn, once.
+            let busy = { let w = &mut self.st.borrow_mut().wanted; let n = w.len(); for id in list("preview").iter().filter_map(Json::as_u64) { if !w.contains(&id) { w.push_back(id); } } n > 0 };
+            if busy { return; }
+            loop {
+                let Some(id) = self.st.borrow().wanted.front().copied() else { break };
+                let png = timeout(Duration::from_secs(20), self.shell::<Vec<u8>>("Preview", &(id,))).await;
+                self.st.borrow_mut().wanted.pop_front();
+                let Ok(Some(png)) = png else { continue };
                 std::thread::spawn(move || if let Some(png) = apps::smaller(&png, width) { say_later(json!({"preview": id, "png": BASE64_STANDARD.encode(png)})) });
             }
         } else if has("apps") {

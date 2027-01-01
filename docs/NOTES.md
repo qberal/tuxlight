@@ -47,6 +47,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - Mutter closes a stream when its PipeWire reader disconnects: one reader per stream, from beginning to end.
 - `allows_resize()` says no for a maximized window: use `resizeable`.
 - The minimize animation leaves the picture of the window where the icon is: `Preview` puts it back before the photo.
+- A window actor does not emit `damaged` when a subsurface moves or goes, when GNOME dims it behind its modal dialog, nor during an animation: `Preview` also compares the actors (`shapeOf`) before it says that nothing is new.
 - Virtual screen: ask for a fixed refresh rate. Out of a range, GNOME takes 60.
 - An `Arc<Stream>` kept somewhere keeps its virtual screen: `Host::place` is a `Weak`.
 - `DisableClipboard` has no way back ("Already enabled" afterwards): keep the clipboard of the session and ignore what goes by when it is off.
