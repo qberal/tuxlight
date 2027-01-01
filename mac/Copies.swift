@@ -9,11 +9,11 @@ final class Slow {
     /// The PC is next door, under 10 ms there and back: nothing changes before a queue has been seen.
     static var near = true
     private static let lock = NSLock()
-    /// ms that wait, ms the way takes without it, and when that was said.
-    private static var queue = (late: 0.0, way: 0.0, at: UInt64(0))
+    /// ms that wait, ms the way takes without it, when that was said, and whether pictures move.
+    private static var queue = (late: 0.0, way: 0.0, at: UInt64(0), moves: false)
     private static let hears: Void = Signal.giveWay.hear { s in
         let n = s.split(separator: " ").compactMap { Double($0) }
-        if n.count == 2 { lock.lock(); queue = (n[0], n[1], nowMicros()); lock.unlock() }
+        if n.count == 3 { lock.lock(); queue = (n[0], n[1], nowMicros(), n[2] > 0); lock.unlock() }
     }
     static func listen() { _ = hears }
 
@@ -34,7 +34,7 @@ final class Slow {
         while let away = away(), ssh.isRunning {
             Slow.lock.lock(); var q = Slow.queue; Slow.lock.unlock()
             if nowMicros() > q.at + 2_500_000 { q.at = 0 }
-            let n = tuxlight_next(own, Slow.near, away, q.late, q.way, q.at, wish)
+            let n = tuxlight_next(own, Slow.near, away, q.late, q.way, q.at, q.moves, wish)
             if n > 0 { return n }
             usleep(2000)
         }

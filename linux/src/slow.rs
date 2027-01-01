@@ -4,15 +4,15 @@ use std::{fs, io::{self, Write}, net::IpAddr, os::fd::{AsRawFd, FromRawFd, Owned
 use tuxlight_net::{now_us, slow::{Queue, Slow}};
 
 fn place() -> PathBuf { PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or("/tmp".into())).join("tuxlight.queue") }
-/// The Mac sees a queue while somebody works, and says it each second: "ms that wait, ms the way takes without it". "0 0" when it connects,
+/// The Mac sees a queue while somebody works, and says it each second: "ms that wait, ms the way takes without it, 1 if pictures move". "0 0 0" when it connects,
 /// nothing if copies are not to give way. The copies are other processes.
 pub fn told(p: &[u8]) { let _ = if p.is_empty() { fs::remove_file(place()) } else { fs::write(place(), p) }; }
 /// None: no Mac wants it, or it is an older one.
 fn queue(now: u64) -> Option<Option<Queue>> {
     let (t, age) = (fs::read_to_string(place()).ok()?, fs::metadata(place()).ok()?.modified().ok()?.elapsed().ok()?);
-    let (late, way) = t.split_once(' ')?;
-    let (late, way, at) = (late.parse().ok()?, way.parse().ok()?, now.saturating_sub(age.as_micros() as u64) / 100_000);   // the same number until it is said again
-    Some((way > 0. && age.as_millis() < 2500).then_some((late, way, at)))
+    let n: Vec<f64> = t.split(' ').map(str::parse).collect::<Result<_, _>>().ok()?;
+    let (&[late, way, moves], at) = (n.as_slice(), now.saturating_sub(age.as_micros() as u64) / 100_000) else { return None };   // the same number until it is said again
+    Some((way > 0. && age.as_millis() < 2500).then_some((late, way, at, moves > 0.)))
 }
 
 /// What is written to it goes through the SSH connection that started us, as slowly as it has to.
@@ -85,11 +85,11 @@ mod tests {
         unsafe { std::env::set_var("XDG_RUNTIME_DIR", &d) };
         let now = now_us();
         assert!(queue(now).is_none(), "an older Mac says nothing: nothing changes");
-        told(b"0 0");
+        told(b"0 0 0");
         assert_eq!(queue(now), Some(None));
-        told(b"120 51");
+        told(b"120 51 1");
         let q = queue(now).unwrap().unwrap();
-        assert_eq!((q.0, q.1), (120., 51.));
+        assert_eq!((q.0, q.1, q.3), (120., 51., true));
         told(b"what");
         assert!(queue(now).is_none());
         told(b"");

@@ -178,8 +178,8 @@ final class Link {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.watch(p) }
     }
 
-    /// The last key or click here, or picture of something that moves; pictures and sounds of this second.
-    private var used = 0.0, moved = 0
+    /// The last key or click here, or picture of something that moves; pictures and sounds of this second; the last key; when something moved though nobody typed.
+    private var used = 0.0, moved = 0, typed = 0.0, moving = 0.0
     /// The shortest round trip on this network, and since when we are on it: the transport forgets its own after 20 s, a copy may last for hours.
     private var best = Double.infinity, since = 0.0
     /// The queue of the line in ms, four times a second; when it was last said.
@@ -188,8 +188,8 @@ final class Link {
     /// Copies fill the queue of the router, and keys and pictures wait in it. While this app is in use they are asked to give way, every second.
     private func crowd() {
         let now = ProcessInfo.processInfo.systemUptime
-        locked { if moved > 9 { used = now }; moved = 0 }   // a cursor that blinks does not count
-        if told != Slow.on { told = Slow.on; send("g") { [on = Slow.on] in if on { $0.append(Data("0 0".utf8)) } } }   // may the PC hold copies back?
+        locked { if moved > 9 { used = now; if now - typed > 2 { moving = now } }; moved = 0 }   // a cursor that blinks does not count
+        if told != Slow.on { told = Slow.on; send("g") { [on = Slow.on] in if on { $0.append(Data("0 0 0".utf8)) } } }   // may the PC hold copies back?
         if !looks { looks = true; look() }
     }
     private func look() {
@@ -199,7 +199,7 @@ final class Link {
         // The shortest of a whole second: a network that trembles, or a radio that was away for a moment, is no queue.
         queues = queues.suffix(3) + [(s.waiting + s.best_rtt - min(best, s.best_rtt)) / 1000]
         if queues.count == 4, let late = queues.min(), said.map({ now - $0 > 0.95 }) ?? (late > 30) { said = now
-            let t = "\(Int(late)) \(Int(min(best, s.best_rtt) / 1000) + 1)"; Signal.giveWay.send(t); send("g") { $0.append(Data(t.utf8)) }   // to our own copies, and to those of the PC
+            let t = "\(Int(late)) \(Int(min(best, s.best_rtt) / 1000) + 1) \(locked { now - moving < 2 } ? 1 : 0)"; Signal.giveWay.send(t); send("g") { $0.append(Data(t.utf8)) }   // to our own copies, and to those of the PC
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.look() }
     }
@@ -232,7 +232,7 @@ final class Link {
 
     func send(_ type: Character, _ sid: UInt32 = 0, _ build: (inout Data) -> Void = { _ in }) {
         var body = Data(); build(&body)
-        if "MBKA".contains(type) { locked { used = ProcessInfo.processInfo.systemUptime } }
+        if "MBKA".contains(type) { locked { used = ProcessInfo.processInfo.systemUptime; if type == "K" { typed = used } } }
         if dumpDir != nil, "MBKAFR".contains(type) { log("send \(type) \(sid) \(body.map { String(format: "%02x", $0) }.joined())") }
         writer.async { [self] in
             guard let v = locked({ way?.up == true ? way : nil }) else {
