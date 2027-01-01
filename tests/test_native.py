@@ -22,6 +22,12 @@ if part == "edge":
     for x, y in ((600, 600), (250, 174), (600, 600), (22, 20)): h.send("M", 1, struct.pack("<ff", x, y)); time.sleep(.35)
     check("curseurs reconnus", h.shapes and "?" not in h.shapes, h.shapes)
 if part == "gtk":
+    # Firefox quits when it is asked for its actions all at once, and its submenus open late; so does this program. Once chosen from, it closes.
+    start(f"gjs {HERE}/fox.js", "Faux renard", 3); t = time.monotonic(); h.right(3, 200, 200); m = h.heard("menu", since=t); m and m["items"] and show(m); got = [(i.get("text"), i["accel"]) for i in (m or {}).get("items", [])]
+    check("menu facon Firefox lu", got == [("Nouvel onglet", "<Control>t"), ("Récents", ""), ("Quitter", "<Control>q")], got); t = time.monotonic(); got and h.json(expand=m["items"][1]["key"], menu=m["menu"])
+    m = h.wait(lambda: next((o for at, o in h.said if at >= t and o.get("sub")), None), 2); got = [i.get("text") for i in (m or {}).get("items", [])]; check("   sous-menu lu", got == ["hier", "avant-hier"], got)
+    got and h.json(choose=m["items"][-1]["key"]); check("   choisi", h.wait(lambda: any(x["title"] == "Faux renard avant-hier" for x in h.windows)), [x["title"] for x in h.windows])
+    h.wait(lambda: not any("Faux renard" in x["title"] for x in h.windows))
     start("gnome-text-editor --standalone", "TextEditor"); start("nautilus --new-window /usr/share", "Nautilus", 2)
     for sid, x, y, b in ((2, 600, 500, 0x111), (1, 300, 300, 0x111)):
         t = time.monotonic(); h.send("F", sid); time.sleep(.3); h.right(sid, x, y); m = h.heard("menu", since=t); check("menu contextuel GTK4 lu", m and len([i for i in m["items"] if "key" in i]) > 3, m and m.get("ms")); m and show(m); h.key(1); h.wait(lambda: not any(x["popup"] for x in h.windows))
