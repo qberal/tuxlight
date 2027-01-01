@@ -33,7 +33,7 @@ pub struct Slow {
     speed: f64,
     /// What arrived per microsecond in three seconds. What TCP had to send again makes the rest arrive at once.
     long: f64,
-    /// The speed before it gave way, when it last did, and for how long it got nothing where 0.4 of that is due, or the queue stayed (us).
+    /// The best speed since it was last like any other, when it last gave way, and for how long it got nothing where 0.4 of that is due, or the queue stayed (us).
     knew: f64,
     held: Us,
     owed: f64,
@@ -125,11 +125,11 @@ impl Slow {
             if young && (self.got > self.speed * 1.25 || self.got == 0.) { self.found = self.found.max(now + SECOND / 2); }
             // What it takes now is the line's only once it has been like any other for a while.
             self.speed = self.got.max(self.speed * if young || now - self.held < 2 * SECOND { 1. } else { 0.9 });
-            self.knew = self.knew.max(self.speed);
         }
         // Somebody else's queue delays what arrives; a line that has become slower takes less and less of it.
         if !gives || self.got > self.speed * LEAST || self.put <= self.got * 1.03 { self.poor = now; }
         if gives { self.speed = self.got.min(self.long).max(self.speed * if blind { 0.5 } else if now - self.poor > SECOND * 3 / 2 { 0.9 } else { 1. }); }   // blind: there was always enough to send
+        self.knew = self.knew.max(self.speed);
         if gives { self.held = now; }
         if self.tested > 0. && now + SECOND / 2 > self.until {
             if self.long > self.tested * 1.7 { self.until = now + 60 * SECOND; } else { self.sure = now + 60 * SECOND; }   // it asks for 0.6 of the speed: 1 / 0.6
