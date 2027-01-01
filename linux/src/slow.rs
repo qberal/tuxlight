@@ -37,7 +37,7 @@ impl<W: Write> Gentle<W> {
 }
 impl<W: Write> Write for Gentle<W> {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        let n = if b.len() < 4096 { self.sent += b.len() as u64; b.len() } else { self.next(b.len()) };   // what the Finder asks all the time never waits
+        let n = if b.len() < 4096 { self.sent += b.len() as u64; b.len() } else { self.next(b.len()) };   // small ones never wait
         self.to.write_all(&b[..n])?;
         Ok(n)
     }
