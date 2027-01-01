@@ -84,7 +84,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         greeted = CommandLine.arguments.contains("--background") || NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         // Asked to stop by an update or by the system: leave as with Quit, without files half written or a dead disk in the Finder.
         signal(SIGTERM, SIG_IGN); told = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main); told!.setEventHandler { NSApp.terminate(nil) }; told!.resume()
-        buildMenus(); MenuText.warmUp()
+        buildMenus(); if defaults.bool(forKey: "menus.read") { MenuText.warmUp() }
         link.onMessage = { [unowned self] in receive($0, $1, $2) }
         link.onClose = { [unowned self] in disconnected() }
         // AppKit swallows key-up events while Cmd is held; a monitor still sees them.
@@ -542,7 +542,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if let c = closed, now - c.time < 1.5, lastPress.time < c.time, lastKey < c.time { return }   // opened again only to reach the chosen item
         let hold = reads && mute[w.appId, default: 0] < 2 && w.kind != "tooltip" && now - lastPress.time < 1 && lastPress.time > lastKey
         start(w, hold: hold)
-        if hold { DispatchQueue.main.asyncAfter(deadline: .now() + (lastPress.right ? 0.5 : 0.3)) { [weak self] in if let self, menu?.popup != w.id, labelling != w.id { mirror(w.id)?.release() } } }
+        // Nobody describes it: its picture. While its text is being read, a little longer; after that whatever happens.
+        if hold { for (s, last) in [(lastPress.right ? 0.5 : 0.3, false), (0.6, true)] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in if let self, last || labelling != w.id, (menu ?? closed?.menu)?.popup != w.id { mirror(w.id)?.release() } } } }
     }
     /// Apps that did not describe their last menus: show the picture at once. One description and they are trusted again.
     private var mute: [String: Int] = [:]
@@ -568,6 +569,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
     /// Fills in what the app does not say by reading the picture, which may still be fading in.
     private func label(_ items: [MenuEntry], _ id: UInt64, tries: Int = 12, then: @escaping ([MenuEntry]?) -> Void) {
         if !items.contains(where: { $0.key != nil && $0.text == nil }) { return then(items) }
+        // Not ready to read: a menu is shown as it is, a submenu keeps its "…" until then.
+        if !MenuText.ready { defaults.set(true, forKey: "menus.read"); MenuText.warmUp(); if labelling == id { return then(nil) } }
         guard tries > 0, let m = mirror(id) ?? menu.flatMap({ mirror($0.popup) }) else { return then(nil) }
         let again = { [self] in DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { self.label(items, id, tries: tries - 1, then: then) } }
         guard let image = m.image else { return again() }

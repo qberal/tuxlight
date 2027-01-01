@@ -64,7 +64,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - A program back from the tray may forget to say its size (Teams): GNOME then gives it an empty frame. The extension lists it anyway and gives it its size back (`_heal`).
 - Title bars drawn by Qt (VLC, OBS) are replaced by ours. A program that draws its own bar with buttons on the right (Obsidian) keeps it, without its buttons, under a Mac bar. Nothing changes in the programs themselves.
 - A Qt 5 program under Wayland (VLC) crashes when a screen disappears, so when the virtual screen changes. That is a defect of Qt.
-- GTK 4 does not say the text of its menus (the Mac reads it in the picture with Vision) and only announces its built-in questions through `ChildrenChanged`.
+- GTK 4 does not say the text of its menus (the Mac reads it in the picture with Vision; macOS prepares the model for each app the first time, 20 to 60 s, and the menu is shown as its picture meanwhile) and only announces its built-in questions through `ChildrenChanged`.
 - Edge and GTK enlarge their window before drawing in it: the new part is transparent, hence black in the video. `Mirror.unfinished` puts these pictures aside.
 - A native PipeWire player only tells its process through its connection (`pipewire.sec.pid`), not through its stream.
 - Scrolling: the Mac sends pixels, the host converts by toolkit (Chromium 12, GTK 3 7, GTK 4 2.5).
