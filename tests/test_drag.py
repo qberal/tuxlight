@@ -44,6 +44,11 @@ if "gtk" in what:
     t = begin(w, 1, W * .75, H * .5, paths=[rel])   # the mouse runs away while it starts
     for k in range(20): move(1, W * .75 - 6 * k, H * .5); time.sleep(.004)
     a = told("started", t); check("la souris court", bool(a), a and f"{(a[0] - t) * 1000:.0f} ms"); move(1, W * .75, H * .5); check("toujours voulu", bool(wants(t))); h.send("d", 1, b"\2"); check("depose", bool(h.wait(lambda: win("Depots recu"), 2))); time.sleep(.3)
+    # A file that is only lent to the Mac (files.rs) is never moved, whatever comes with it.
+    lent = "/var/tmp/tuxlight-essai-film"; d = HOME + "/.cache/tuxlight/vers-le-mac/essai"; open(lent, "w").write("z" * 88); os.makedirs(d, exist_ok=True); os.path.lexists(d + "/film") or os.symlink("tuxlight:" + lent, d + "/film")
+    for name, more in (("a deplacer", []), ("prete, a copier seulement", [os.path.relpath(d, HOME) + "/film"])):
+        t = begin(w, 1, W * .75, H * .5, paths=[rel, *more], moves=True); told("started", t); over(1, W * .75, H * .5); wants(t); h.send("d", 1, b"\2"); good = lambda: (r := win("Depots recu")) and (f"{lent}:88" in r["title"]) == bool(more) and r["title"].endswith("deplacable") == (not more); check(name, bool(h.wait(good, 3)), win("Depots")["title"]); time.sleep(.3)
+    os.remove(d + "/film"); os.rmdir(d); os.remove(lent)
     def pull(sid, x, y, dx, dy):
         t = time.monotonic(); move(sid, x, y); time.sleep(.08); h.send("B", 0, struct.pack("<IB", 0x110, 1)); time.sleep(.05)
         for k in range(1, 15): move(sid, x + dx * k / 14, y + dy * k / 14); time.sleep(.016)

@@ -9,9 +9,10 @@ app.connect('activate', () => {
     give('un fichier', () => Gdk.ContentProvider.new_for_bytes('text/uri-list', new GLib.Bytes((GLib.getenv('TL_GIVE') ?? '/etc/hostname').split('|').map(f => GLib.filename_to_uri(f, null) + '\r\n').join(''))));
     give('un texte', () => { const v = new GObject.Value(); v.init(GObject.TYPE_STRING); v.set_string('bonjour du PC'); return Gdk.ContentProvider.new_for_value(v); });
     const t = Gtk.DropTarget.new(Gdk.FileList.$gtype, Gdk.DragAction.COPY | Gdk.DragAction.MOVE);
-    t.connect('enter', () => { w.title = 'Depots survol'; return Gdk.DragAction.COPY; });
+    let may = 0; // what the other side allows
+    t.connect('enter', () => { may = t.get_current_drop().get_actions(); w.title = 'Depots survol'; return Gdk.DragAction.COPY; });
     t.connect('leave', () => { w.title = 'Depots parti'; });
-    t.connect('drop', (_t, v, x, y) => { w.title = `Depots recu ${v.get_files().map(f => `${f.get_path()}:${f.query_exists(null) ? f.load_contents(null)[1].length : 'absent'}`).join(' ')} en ${Math.round(x)},${Math.round(y)}`; return true; });
+    t.connect('drop', (_t, v, x, y) => { w.title = `Depots recu ${v.get_files().map(f => `${f.get_path()}:${f.query_exists(null) ? f.load_contents(null)[1].length : 'absent'}`).join(' ')} en ${Math.round(x)},${Math.round(y)}${may & Gdk.DragAction.MOVE ? ' deplacable' : ''}`; return true; });
     right.add_controller(t); row.append(left); row.append(right); w.set_child(row); w.present();
 });
 app.run([]);

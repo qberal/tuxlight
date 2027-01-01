@@ -57,6 +57,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - Locked PC: GNOME stops every capture. The host waits, the Mac opens the windows again afterwards.
 - `BecomeMonitor`: filter by `destination`, GNOME passes notifications on to itself.
 - Opening files: GNOME reads `~/.config/<desktop>-mimeapps.list` before `mimeapps.list`. Only the first is written, and it only exists during a connection; the user's own choices are never touched. If it stays after a crash, `tuxlight open` finds nobody and starts the usual program.
+- The Mac only sees the home folder. A large file from another disk that opens there is not copied: `~/.cache/tuxlight/vers-le-mac` gets a link to `tuxlight:<its path>`, which leads nowhere except for `share.rs`, and that one only reads it. macOS has one connection for the whole folder and removes it when an answer stays away for about 20 s: what may wait for another disk never waits on that connection.
 - Each filmed window takes 27 open files in PipeWire and 23 in the host, whose limit is 1024 at first. Beyond that PipeWire gives an invalid descriptor and gnome-shell crashes (`pw_mempool_import`, 1.0.5). The host raises both limits when it starts (`many_files`).
 - GNOME and the host are kept out of the swap (`stay_in_memory`, until the next restart): on a PC short of memory a click could otherwise take seconds.
 - During the desktop mode or with Retina sharpness the PC's own screen is off: anything else that films it (Sunshine, for instance) has no picture any more.
