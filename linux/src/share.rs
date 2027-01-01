@@ -8,7 +8,7 @@
 
 use crate::log;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     ffi::{CString, OsStr, OsString},
     fs, io,
     io::{Read, Write},
@@ -16,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering::Relaxed}},
     thread,
+    time::{Duration, Instant},
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -149,6 +150,64 @@ fn apply(p: &Path, s: &Set) -> Answer {
     Ok(())
 }
 
+/// What the disk refused of a file, because it is full for instance. macOS tells a program that closes the file, unless the program sets its
+/// size or its date first, as every copy does, the Finder's too: that was accepted, and a file with a hole looked like a good copy. So that
+/// is refused as well, for as long as the Mac may be waiting for an answer.
+struct Hole { from: u64, to: u64, why: Code, when: Instant }
+static HOLES: Mutex<BTreeMap<u64, Hole>> = Mutex::new(BTreeMap::new());
+const WAITS: Duration = Duration::from_secs(20);
+
+fn wrote(id: u64, from: u64, to: u64, r: Answer) {
+    let mut all = HOLES.lock().unwrap_or_else(|e| e.into_inner());
+    match (r, all.get_mut(&id)) {
+        (Err(why), h) => { let (from, to) = h.map_or((from, to), |h| (from.min(h.from), to.max(h.to))); all.retain(|_, h| h.when.elapsed() < WAITS); all.insert(id, Hole { from, to, why, when: Instant::now() }); }
+        (Ok(()), Some(h)) if from <= h.from && h.from < to => { h.from = to; if to >= h.to { all.remove(&id); } } // written after all
+        _ => {}
+    }
+}
+fn whole(id: u64, s: &Set) -> Answer {
+    let mut all = HOLES.lock().unwrap_or_else(|e| e.into_inner());
+    match all.get(&id) {
+        Some(h) if s.size.is_some_and(|n| n <= h.from) => { all.remove(&id); Ok(()) } // without the missing part, or from the start again
+        Some(h) if h.when.elapsed() < WAITS => Err(h.why),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod holes {
+    use super::*;
+
+    /// A write that the disk did not take is not forgotten when the Mac then sets the size or the date, until it is made good.
+    #[test]
+    fn a_hole_is_no_copy() {
+        let root = std::env::temp_dir().join(format!("tl-holes-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let tree = Tree { root: root.clone(), nodes: HashMap::new(), ids: HashMap::new(), litter: HashMap::new(), last: 1 << 40, lists: VecDeque::new() }; // no number of another test
+        let share = Share { tree: Mutex::new(tree), boot: 0, owner: Mutex::new((501, 20)) };
+        let call = |n, o: Out| { let r = share.nfs(n, &mut In(&o.0), (501, 20)).unwrap(); u32::from_be_bytes(r[..4].try_into().unwrap()) };
+        let id = |name: &str| { let mut o = Out::default(); o.bytes(&ROOT.to_be_bytes()); o.bytes(name.as_bytes()); (0..7).for_each(|_| o.u32(0)); assert_eq!(call(8, o), 0); share.look(ROOT, OsStr::new(name)).unwrap() };
+        let write = |id: u64, at: u64| { let mut o = Out::default(); o.bytes(&id.to_be_bytes()); o.u64(at); o.u32(4); o.u32(0); o.bytes(b"abcd"); call(7, o) };
+        let size = |id: u64, n: u64| { let mut o = Out::default(); o.bytes(&id.to_be_bytes()); for v in [0, 0, 0, 1] { o.u32(v); } o.u64(n); (0..3).for_each(|_| o.u32(0)); call(2, o) };
+        let date = |id: u64| { let mut o = Out::default(); o.bytes(&id.to_be_bytes()); for v in [0, 0, 0, 0, 0, 1, 0] { o.u32(v); } call(2, o) };
+        let (film, other) = (id("film"), id("other"));
+        // The disk takes nothing for a moment: a folder is in the place of the file.
+        let refused = |at| { let (p, q) = (root.join("film"), root.join("aside")); fs::rename(&p, &q).unwrap(); fs::create_dir(&p).unwrap(); let r = write(film, at); fs::remove_dir(&p).unwrap(); fs::rename(&q, &p).unwrap(); r };
+        let long = || fs::metadata(root.join("film")).unwrap().len();
+
+        assert_eq!((write(film, 0), refused(4), refused(8)), (0, ISDIR, ISDIR));
+        assert_eq!((size(film, 12), date(film), size(film, 12), long()), (ISDIR, ISDIR, ISDIR, 4));
+        assert_eq!((size(other, 1 << 20), date(other)), (0, 0)); // a hole that was asked for, in another file
+        assert_eq!((write(film, 4), size(film, 12)), (0, ISDIR)); // the second one is still missing
+        assert_eq!((write(film, 8), size(film, 12), date(film), long()), (0, 0, 0, 12));
+        assert_eq!((refused(4), size(film, 0), size(film, 12), long()), (ISDIR, 0, 0, 12)); // from the start again
+        assert_eq!((refused(4), date(film)), (ISDIR, ISDIR));
+        HOLES.lock().unwrap().get_mut(&film).unwrap().when -= WAITS;
+        assert_eq!((date(film), size(film, 20)), (0, 0)); // nobody waits for that answer any more
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
 static TRACE: AtomicBool = AtomicBool::new(false);
 fn hex(b: &[u8]) -> String { b.iter().take(140).map(|b| if b.is_ascii_graphic() { (*b as char).to_string() } else { format!("\\{b:x}") }).collect() }
 
@@ -201,6 +260,7 @@ impl Share {
         let mut tail = Tail::None;
         let asked = i.0;
         let r = self.run(call, i, who, &mut o, &mut tail)?;
+        if call == 7 { let mut i = In(asked); if let (Ok(id), Ok(at), Ok(n)) = (i.handle(), i.u64(), i.u32()) && (r.is_ok() || self.tree().litter(id).is_none()) { wrote(id, at, at.saturating_add(n as u64), r); } }
         if TRACE.load(Relaxed) { log!("nfs {call} {r:?} {} -> {}", hex(asked), hex(&o.0)); }
         let mut out = Out::default();
         match r {
@@ -220,6 +280,7 @@ impl Share {
                 let id = i.handle()?;
                 *tail = Tail::Changed(id);
                 let (s, was) = (set(i)?, self.before(id));
+                whole(id, &s)?;
                 self.set(id, &s)?;
                 self.changed(o, id, was, who);
                 Ok(())
