@@ -147,15 +147,17 @@ impl Stream {
             let (away, room) = (seq.wrapping_sub(s.acked), proto::room());
             let blocked = away >= room.pictures || room.full;
             if s.pending.is_none() && !resend || blocked {
-                let work = s.held.is_some() && (enc.loose() || enc.making());
+                let (work, waits) = (s.held.is_some() && (enc.loose() || enc.making()), s.pending.is_some() || resend);
                 // Meanwhile only the newest capture is kept. The Mac tells what it has shown; how much has left, nobody does.
-                let look = [(blocked && (s.pending.is_some() || resend)).then_some(LOOK), work.then_some(if enc.making() { MAKING } else { STEADY }), s.held.and(fine.due())].into_iter().flatten().min();
+                let look = [waits.then_some(if away >= room.pictures { AWAY } else { LOOK }), work.then_some(if enc.making() { MAKING } else { STEADY }),
+                    // Nothing gets sharper before the Mac has shown the last one, which wakes us.
+                    s.held.and(fine.due()).filter(|_| !waits && seq == s.acked).map(|d| if blocked { d.max(LOOK) } else { d })].into_iter().flatten().min();
                 let Some(t) = look else { s = self.wake.wait(s).unwrap_or_else(|e| e.into_inner()); continue };
                 let (g, t) = self.wake.wait_timeout(s, t).unwrap_or_else(|e| e.into_inner());
                 s = g;
                 if t.timed_out() && s.held.is_some() {
                     if work && enc.ready() { s.again = true; }   // with an encoder of its size
-                    if s.pending.is_none() && !s.again && seq == s.acked && !blocked && fine.due().is_some_and(|d| d.is_zero()) { (s.again, fine.sharpen) = (true, true); }
+                    if s.pending.is_none() && !s.again && seq == s.acked && !blocked && fine.due().is_some_and(|d| d.is_zero()) { (s.again, fine.sharpen, fine.pause) = (true, true, fine.last.elapsed() + Fine::PAUSE); }   // if nothing comes of it, not again at once
                 }
                 continue;
             }
@@ -222,6 +224,8 @@ impl Stream {
 }
 
 const LOOK: std::time::Duration = std::time::Duration::from_millis(1);
+/// The Mac's answer wakes us. In case the network lets more of them go meanwhile.
+const AWAY: std::time::Duration = std::time::Duration::from_millis(50);
 const MAKING: std::time::Duration = std::time::Duration::from_millis(15);
 
 /// How fine the pictures may be so that each one is there before the next. On a slow network a page that changes comes coarse

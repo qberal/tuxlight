@@ -94,4 +94,14 @@ for label, env in (("4:2:0 dmabuf", {"TL_420": "1"}), ("4:4:4 memoire CPU", {"TL
     g = Host(**env); g.wait(lambda: g.windows); g.send("O", 1, struct.pack("<Q", w["id"])); ok = g.wait(lambda: g.frames.get(1)); check(label, bool(ok))
     if ok: time.sleep(.3); g.click(1, 300, 300); check(label + " frappe", typing(g, 1, label, 45) > 15)
     g.close(); time.sleep(.2)
+# A Mac that answers late gets coarse pictures; then it says nothing, as when it sleeps: the PC waits, and does not turn round and round meanwhile.
+g = Host(TL_TRACE="1"); g.wait(lambda: g.windows); g.send("O", 1, struct.pack("<Q", w["id"])); g.wait(lambda: g.frames.get(1)); g.click(1, 300, 300)
+say, kept = g.send, []; g.send = lambda t, *a: kept.append((time.monotonic(), a)) if t == "a" else say(t, *a)
+def coarse(): l = [l for l in open(OUT + "/host.log") if " coarser" in l][-1:]; return l and ", 0 coarser" not in l[0]
+for i in range(300):
+    g.key(30 + i % 8); time.sleep(.033)
+    if coarse(): break
+    while kept and time.monotonic() - kept[0][0] > .3: say("a", *kept.pop(0)[1])
+def turns(): return sum(int(s.split("\nvoluntary_ctxt_switches:")[1].split()[0]) for s in (open(t.path + "/status").read() for t in os.scandir(f"/proc/{g.p.pid}/task")) if s.startswith("Name:\tencode"))
+time.sleep(1.5); n = turns(); time.sleep(1); n = turns() - n; check("Mac muet : le PC attend sans tourner", n < 3000, f"{n} reveils en 1 s, " + (f"grossiere apres {i} touches" if coarse() else "RIEN DE PROUVE : jamais grossiere")); g.close()
 app.terminate(); print("--- journal"); print(open(OUT + "/host.log").read()[-2500:]); sys.exit(1 if fails else 0)
