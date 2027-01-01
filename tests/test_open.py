@@ -23,6 +23,11 @@ def ask(what, answer, **more):
     if o and answer is not None: time.sleep(more.get("think", 0)); tell(opened=o["key"], **answer)
     return o, d, p
 win = lambda *w: next((x for x in h.windows if any(k.lower() in (x["title"] + x["appId"]).lower() for k in w) and not x["popup"]), None)
+# A name in an old encoding, from an old archive or a USB stick, is no text: the Mac cannot be asked about it, it opens here.
+old_name = os.fsencode(T) + b"/vieux \xe9t\xe9.txt"; open(old_name, "wb").write(b"bonjour"); address = "file://" + T + "/vieux%20%E9t%E9.txt"; there = lambda: win("vieux")
+def gone(): w = there(); w and h.send("Q", 0, struct.pack("<Q", w["id"])); h.wait(lambda: not there(), 3); time.sleep(1)   # the editor is still leaving
+for how, what in (("adresse", [address]), ("chemin", [old_name]), ("avec un autre", [mine, address])):
+    o, d, p = ask(what, dict(pc=[]), launch=True); check(f"nom mal code ({how}) : ouvert ici", bool(h.wait(there, 8)), [w["title"] for w in h.windows]); check("  le Mac n'est interroge que sur le reste", (o and o["files"]) == ([{"path": ".cache/tuxlight/essai ouvrir é.pdf", "type": PDF}] if len(what) > 1 else None), o); check("  sans erreur", p.wait(10) == 0, p.returncode); gone()
 o, d, p = ask([mine], dict(pc=[])); check("demande au Mac", bool(o and o["files"] == [{"path": ".cache/tuxlight/essai ouvrir é.pdf", "type": PDF}]), (o, d)); time.sleep(1.2); check("rien ne s'ouvre ici", not win("evince", "essai ouvrir"), [w["title"] for w in h.windows])
 o, d, p = ask([out], dict(pc=[])); f = o and HOME + "/" + o["files"][0]["path"]; check("hors du dossier : une copie en lecture seule", bool(f and open(f, "rb").read() == pdf and os.stat(f).st_mode & 0o222 == 0), (f, d))
 big = f"/var/tmp/tuxlight-essai-{os.getpid()}.pdf"; open(big, "wb").write(pdf); os.truncate(big, 3 << 30)   # elsewhere, neither home nor /tmp; takes no room
