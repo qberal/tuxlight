@@ -34,6 +34,7 @@ On the real session: `tests/live.sh [restart] [modes]` starts the installed app 
 - `TLT_EXTRA="uuid uuid"` also loads other extensions of the PC.
 - No more than three GNOMEs at once, or the delays the tests expect do not hold. Some suites fail on a busy PC and pass alone.
 - `test_open` fails when the account has no inotify watches left (128 by default): stop the lasting session. For the same reason the buttons of a GNOME program may stay on the right: the settings of the isolated GNOME are a file that programs watch.
+- `tests/dots.sh`: files dragged from the PC with a `._name` beside them, through the app's own code; needs no PC and opens no window.
 
 ## Making a release
 
