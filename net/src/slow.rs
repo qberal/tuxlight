@@ -69,7 +69,7 @@ impl Slow {
     pub fn next(&mut self, now: Us, near: bool, away: Option<u64>, queue: Option<Queue>, wish: usize) -> usize {
         // The first time, or after a pause of whoever sends: how fast it was says nothing.
         if self.began == 0 || now - self.asked > SECOND / 2 && away.is_some_and(|a| a < 64_000) {
-            (self.began, self.last, self.told, self.found) = (now, now, now, now + SECOND); (self.speed, self.got, self.room) = (0., 0., 0.);
+            (self.began, self.last, self.told, self.found) = (now, now, now, now + SECOND); (self.speed, self.got, self.room, self.left) = (0., 0., 0., 128e3);
             self.seen = [(now, self.sent.saturating_sub(away.unwrap_or(0)), self.sent)].into();
         }
         self.asked = now;
@@ -82,7 +82,7 @@ impl Slow {
             Some(_) if self.speed == 0. => 0.,   // its socket was full all the time: once it is not, we know
             Some(q) => { self.steer(now, q); self.room.max(3000.) }
         };
-        self.left = if away.is_some() { limit - self.away } else { self.left.min(limit) };
+        self.left = if away.is_some() || limit.is_infinite() { limit - self.away } else { self.left.min(limit) };   // none: also when nobody can tell
         let n = if queue.is_some() { (self.speed * 10e3).clamp(2048., 262144.) } else { self.left.max(32768.) } as usize;
         let n = n.min(wish);
         let least = self.speed * LEAST;
@@ -283,6 +283,20 @@ mod tests {
             println!("{name:10} after pictures: a key waits {:3.0} ms, over 60 in {slow} of 40", middle(&waits));
             assert!(slow < 7, "{name}: {waits:?}");
         }
+    }
+    /// Another copy fills the same socket all the time, so nobody can tell what has arrived: like any other copy, after one wait.
+    #[test]
+    fn nobody_can_tell() {
+        for near in [true, false] { for told in [0, 3000] { for queue in [None, Some((300., 50.))] {
+            let (mut s, mut idle, mut most) = (Slow::default(), 0u64, 0u64);
+            for ms in (1..40_000u64).step_by(2) {
+                let away = (ms < told).then_some(50_000);
+                let n = s.next(ms * 1000, near, away, queue.filter(|_| ms > 2000).map(|(a, w)| (a, w, ms / 1000)), 262_144);
+                if n < 262_144 { idle += 2; most = most.max(idle); } else { idle = 0; }
+            }
+            println!("nobody can tell, near {near}, told for {told} ms, a queue {}: waits {most} ms", queue.is_some());
+            assert!(idle == 0 && most < if queue.is_none() { if near { 1 } else { 1100 } } else if told == 0 { 4100 } else { 22_100 }, "waits {most}, at the end {idle} ms");
+        } } }
     }
     /// Somebody else copies over the same line, and takes what we leave: that helps no key, and the copy still has to get its part.
     #[test]
