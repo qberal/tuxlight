@@ -112,9 +112,6 @@ final class Drops {
 
 /// Files on their way to the PC, with a word in the window when it takes time.
 final class Upload {
-    /// Which connection it takes: in here `Link.socket` is that one.
-    private var Link = Copies.Way()
-    private var receiver: String { Link.receiver }
     var done: (([String]?) -> Void)?
     private(set) var running = false
     private weak var view: RemoteView?
@@ -136,7 +133,7 @@ final class Upload {
             let to = (2...).lazy.map { aside().appendingPathComponent(u.deletingPathExtension().lastPathComponent + " \($0)" + (u.pathExtension.isEmpty ? "" : "." + u.pathExtension)) }.first { !names.contains($0.lastPathComponent) }!
             names.insert(to.lastPathComponent); try? fm.copyItem(at: u, to: to); return to
         }
-        guard !promised.isEmpty else { return choose(all) }
+        guard !promised.isEmpty else { return send(all) }
         let to = aside(), wait = DispatchGroup(), line = OperationQueue(), lock = NSLock()
         for p in promised {
             for _ in 0..<max(p.fileTypes.count, 1) { wait.enter() }
@@ -147,14 +144,7 @@ final class Upload {
                 if left > 0 { left -= 1; wait.leave() }
             }
         }
-        wait.notify(queue: .main) { [self] in all.isEmpty ? end(nil) : choose(all) }
-    }
-    private func choose(_ urls: [URL]) {
-        what = urls.first?.lastPathComponent ?? ""
-        queue.async { [self] in
-            let way = Copies.Way(up: true, stopped: stopped) { n in var left = n; return urls.contains { left -= Upload.size($0, most: left); return left <= 0 } }
-            DispatchQueue.main.async { [self] in Link = way; send(urls) }
-        }
+        wait.notify(queue: .main) { [self] in all.isEmpty ? end(nil) : send(all) }
     }
 
     private func send(_ urls: [URL]) {
@@ -167,7 +157,7 @@ final class Upload {
             _ = fcntl(into.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             do { try ssh.run() } catch { log("files: \(error)"); return end(nil) }
             DispatchQueue.main.async { [self] in total = size; part = ssh; if stopped { cancel() }; tick() }
-            let tar = Archive(to: into.fileHandleForWriting) { n in DispatchQueue.main.async { [self] in sent += n } }
+            let tar = Archive(to: into.fileHandleForWriting, slow: Slow(ssh)) { n in DispatchQueue.main.async { [self] in sent += n } }
             var whole = true
             // Half an archive must not look like all of it.
             do { for u in urls { try tar.add(u) }; try tar.finish() } catch { whole = false; if !stopped { log("files: \(error.localizedDescription)") }; ssh.terminate() }
@@ -179,13 +169,10 @@ final class Upload {
             end(ok ? paths : nil)
         }
     }
-    /// It stops counting at `most`.
-    static func size(_ u: URL, most: Int = .max) -> Int {
+    static func size(_ u: URL) -> Int {
         let k: Set<URLResourceKey> = [.fileSizeKey, .isDirectoryKey], v = try? u.resourceValues(forKeys: k)
         guard v?.isDirectory == true else { return v?.fileSize ?? 0 }
-        var n = 0
-        for case let f as URL in FileManager.default.enumerator(at: u, includingPropertiesForKeys: Array(k)) ?? .init() { if n >= most { break }; n += (try? f.resourceValues(forKeys: k))?.fileSize ?? 0 }
-        return n
+        return FileManager.default.enumerator(at: u, includingPropertiesForKeys: Array(k))?.reduce(0) { $0 + (((try? ($1 as? URL)?.resourceValues(forKeys: k))??.fileSize) ?? 0) } ?? 0
     }
     private func end(_ paths: [String]?) {
         DispatchQueue.main.async { [self] in
@@ -195,7 +182,7 @@ final class Upload {
             f?(paths)
         }
     }
-    func cancel() { stopped = true; if part?.isRunning == true { Link.stop() }; part?.terminate() }
+    func cancel() { stopped = true; part?.terminate() }
 
     func show() { guard pill == nil, let view else { return }; pill = Pill(in: view) { [weak self] in self?.cancel() }; tick() }
     private func tick() {
@@ -210,8 +197,8 @@ final class Upload {
 /// A tar of files and folders. macOS opens what the user drops or pastes to this process only: the tar of the system, started from
 /// here, would make it ask « Fichiers souhaite accéder au dossier Téléchargements ».
 private struct Archive {
-    let to: FileHandle, wrote: (Int) -> Void
-    init(to h: FileHandle, wrote f: @escaping (Int) -> Void) { to = h; wrote = f }
+    let to: FileHandle, slow: Slow?, wrote: (Int) -> Void
+    init(to h: FileHandle, slow s: Slow?, wrote f: @escaping (Int) -> Void) { to = h; slow = s; wrote = f }
 
     func add(_ u: URL) throws {
         let root = u.resolvingSymlinksInPath().path, name = u.lastPathComponent, fm = FileManager.default
@@ -242,7 +229,7 @@ private struct Archive {
         try write(Data(count: (512 - size % 512) % 512))
         return false
     }
-    private func write(_ d: Data) throws { try to.write(contentsOf: d) }
+    private func write(_ d: Data) throws { try slow?.write(d, to: to) ?? to.write(contentsOf: d) }
 
     private func header(_ name: String, _ size: Int, _ s: stat, _ kind: Character) -> Data {
         var d = Data()
@@ -329,9 +316,7 @@ final class Fetch {
         let began = Date()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             var found: [URL] = []
-            Copies.Way(up: false, stopped: stopped) { (size ?? .max) >= $0 }.lead(ssh)
             do {
-                if stopped { throw CocoaError(.userCancelled) }
                 try fm.createDirectory(at: to, withIntermediateDirectories: true); try ssh.run(); try tar.run()
                 try ask.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(paths)); try ask.fileHandleForWriting.close()
                 ssh.waitUntilExit(); tar.waitUntilExit()

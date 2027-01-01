@@ -1,4 +1,3 @@
-if CommandLine.arguments.dropFirst().first == "--carry" { Line.carry() }   // started by ssh, see Copies.swift. Before anything else: it is no app
 import AppKit
 import ServiceManagement
 
