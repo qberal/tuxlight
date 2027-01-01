@@ -2,7 +2,7 @@
 
 use crate::{
     SHELL,
-    capture::{self, Cmd, DESKTOP, Margins, SHM, Stream, TRACE},
+    capture::{self, CURSOR, Cmd, DESKTOP, Margins, SHM, Stream, TRACE},
     clipboard::{self, Event},
     desktop, drag::{self, Load, Said, Way}, files, gpu, log,
     proto::{self, Fields, now_us, send},
@@ -58,13 +58,17 @@ struct Host {
     changed: Condvar,
     streams: Mutex<HashMap<u32, (Arc<Stream>, JoinHandle<()>)>>,
     asked: Mutex<HashMap<u32, (u64, bool)>>, // what the Mac wants to see: window, at half its size. Its stream may still be on its way
-    cursors: Mutex<HashMap<u32, Arc<Stream>>>, // of the windows, by the same number
+    cursor: Mutex<Cursor>,
     pipewire: Mutex<pw::channel::Sender<Cmd>>,
     clipboard: mpsc::Sender<Event>,
     drag: Mutex<Option<Drag>>,
     place: Mutex<(Weak<Stream>, f64, f64)>, // of the Mac's mouse. Weak: a stream still held here would never let its monitor go
     pressed: AtomicBool,
 }
+
+/// The stream that tells the cursor, and the window it should be `of`, not before `from`. `used`: the one that has the keyboard, or had it last. See `follow`.
+#[derive(Default)]
+struct Cursor { of: u64, from: u64, used: u64, told: Option<Arc<Stream>>, busy: bool }
 
 /// What the Mac holds over a window.
 struct Drag { hand: drag::Handle, held: bool, started: bool, dropped: Option<Instant>, uris: String }
@@ -136,7 +140,7 @@ pub fn run() -> Result<(), Error> {
     thread::Builder::new().name("pipewire".into()).spawn(move || capture::run(rx, up))?;
     if !ready.recv()? { return Err("no PipeWire".into()); }
     let clipboard = clipboard::start(bus.clone(), input.to_string());
-    let host: &'static Host = Box::leak(Box::new(Host { clipboard, bus: bus.clone(), input, cast, tables: Default::default(), changed: Condvar::new(), streams: Default::default(), asked: Default::default(), cursors: Default::default(), pipewire: Mutex::new(tx), drag: Default::default(), place: Default::default(), pressed: Default::default() }));
+    let host: &'static Host = Box::leak(Box::new(Host { clipboard, bus: bus.clone(), input, cast, tables: Default::default(), changed: Condvar::new(), streams: Default::default(), asked: Default::default(), cursor: Default::default(), pipewire: Mutex::new(tx), drag: Default::default(), place: Default::default(), pressed: Default::default() }));
 
     { let bus = bus.clone(); thread::spawn(move || stay_in_memory(&bus)); }
 
@@ -221,7 +225,7 @@ impl Host {
         if t.scale != k { t.scale = k; send(b'D', 0, &[&(k as f32).to_le_bytes()]); }
     }
 
-    fn windows(&self, json: String, rows: Vec<Row>, reader: Option<&reader::Orders>) {
+    fn windows(&'static self, json: String, rows: Vec<Row>, reader: Option<&reader::Orders>) {
         {
             let mut t = self.tables();
             t.margins = rows.into_iter().map(|(id, l, t, r, b, pid)| (id, (Margins { l, t, r, b }, pid))).collect();
@@ -229,6 +233,9 @@ impl Host {
             crate::open::front(t.windows.iter().find(|w| w.focus && !w.popup).map_or("", |w| &w.app));
             for (s, _) in self.streams().values().filter(|(s, _)| !is_area(s.win)) { if let Some((m, _)) = t.margins.get(&s.win) { s.set_margins(*m); } }
         }
+        self.changed.notify_all();
+        let used = self.tables().windows.iter().find(|w| w.focus && !w.popup && !is_area(w.id)).map(|w| w.id);
+        if let Some(w) = used.filter(|w| std::mem::replace(&mut self.cursor().used, *w) != *w) { self.follow(Some(w), false); }
         if TRACE.load(Relaxed) { log!("{} list {}", now_us() / 1000 % 100000, self.tables().windows.iter().filter(|w| w.focus).map(|w| format!("{}x{}", w.w, w.h)).collect::<String>()); }
         self.tell_bars();
         if self.known(&json) { return; }
@@ -300,6 +307,7 @@ impl Host {
                     let at = ((x + m.l as f64) / k, (y + m.t as f64) / k);
                     // Until it has started, a drag needs the pointer to stay on the window it starts from.
                     *self.place.lock().unwrap() = (Arc::downgrade(&s), at.0, at.1);
+                    if !is_area(s.win) && self.tables().windows.iter().any(|w| w.id == s.win && !w.popup) { self.follow(Some(s.win), true); }   // a menu belongs to its window
                     if self.drag().as_ref().is_none_or(|d| d.started) { self.point(0.); }
                 }
                 b'B' => { let (b, down) = (f.u32()? as i32, f.u8()? != 0); self.pressed.store(down, Relaxed); self.input("NotifyPointerButton", &(b, down)) }
@@ -312,7 +320,10 @@ impl Host {
                 b'F' => shell("Activate", win),
                 b'Q' => shell("Close", win),
                 b'R' => { let (w, h) = (f.u16()? as i32, f.u16()? as i32); if TRACE.load(Relaxed) { log!("{} asked {w}x{h}", now_us() / 1000 % 100000); } if let Some(s) = &stream { s.expect_size(w, h); } if win != 0 { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Resize", &(win, w, h)) } }
-                b'l' => if self.drag().is_none() { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Leave", &()) },   // a drag needs the pointer
+                b'l' => if self.drag().is_none() {   // a drag needs the pointer
+                    *self.place.lock().unwrap() = Default::default();
+                    fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Leave", &())
+                }
                 b'w' => shell("Redraw", win),
                 b'u' => { let on = f.u8()? != 0; if win != 0 { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Fullscreen", &(win, on)) } }
                 b'd' => match f.u8()? {
@@ -475,7 +486,7 @@ impl Host {
     }
     fn input<B: serde::Serialize + DynamicType>(&self, method: &str, body: &B) { fire(&self.bus, RD.0, &self.input, RD_SESSION, method, body) }
 
-    fn open(&self, sid: u32, win: u64, screen: Option<(u32, u32, u8)>) {
+    fn open(&'static self, sid: u32, win: u64, screen: Option<(u32, u32, u8)>) {
         // GNOME may be too busy to answer: that is no reason for a window never to appear.
         for i in 0..if win == DESKTOP { 2 } else { 4 } {
             if !self.asked().contains_key(&sid) { return; }   // closed in the meantime
@@ -488,7 +499,7 @@ impl Host {
         }
         send(b'E', sid, &[]);
     }
-    fn try_open(&self, sid: u32, win: u64, screen: Option<(u32, u32, u8)>) -> Option<()> {
+    fn try_open(&'static self, sid: u32, win: u64, screen: Option<(u32, u32, u8)>) -> Option<()> {
         let (t0, mut turn) = (now_us(), None);
         // Never ask for cursor metadata on an area: Mutter 46.2 swaps two arguments there and gnome-shell crashes
         // (meta_screen_cast_area_stream_src_set_cursor_metadata: transform and scale). Windows are not affected.
@@ -513,7 +524,7 @@ impl Host {
             call(&self.bus, SC.0, &self.cast, SC_SESSION, "RecordWindow", &(o,))
         };
         let path: OwnedObjectPath = r?.body().deserialize().ok()?;
-        let node = self.start(&path)?;
+        let node = self.start(&path, None)?;
         let t = self.tables();
         let margins = if is_area(win) { Margins::default() } else { t.margins.get(&win).map(|m| m.0).unwrap_or_default() };
         let outlined = is_area(win) || t.windows.iter().any(|w| w.id == win && (w.popup || w.kind == "dialog" || w.kind == "modal"));
@@ -522,46 +533,93 @@ impl Host {
         let w = thread::Builder::new().name(format!("encode {sid}")).spawn({ let s = s.clone(); move || s.worker() }).ok()?;
         self.streams().insert(sid, (s.clone(), w));
         drop(t);
+        self.follow(None, false);
         s.halve(self.asked().get(&sid).is_some_and(|a| a.1));
         self.order(Cmd::Open(s, node));
         if let Some(t) = turn { desktop::added(&self.bus, t); }
         log!("stream {sid}: window {win} node {node} ready in {} ms", (now_us() - t0) / 1000);
-        if win != DESKTOP && win != 0 && !is_area(win) && !self.tables().windows.iter().any(|w| w.id == win && w.popup) { self.watch_cursor(sid, win); }
         Some(())
     }
-    /// The PipeWire node of a new stream.
-    fn start(&self, path: &OwnedObjectPath) -> Option<u32> {
+    /// The PipeWire node of a new stream. `of`: it never comes when that window closes meanwhile.
+    fn start(&self, path: &OwnedObjectPath, of: Option<u64>) -> Option<u32> {
         call(&self.bus, SC.0, path, SC_STREAM, "Start", &())?;
-        let (t, _) = self.changed.wait_timeout_while(self.tables(), Duration::from_secs(3), |t| !t.nodes.contains_key(path.as_str())).unwrap_or_else(|e| e.into_inner());
+        let (t, _) = self.changed.wait_timeout_while(self.tables(), Duration::from_secs(3), |t| !t.nodes.contains_key(path.as_str()) && of.is_none_or(|i| t.windows.iter().any(|w| w.id == i))).unwrap_or_else(|e| e.into_inner());
         let node = t.nodes.get(path.as_str()).copied();
         drop(t);
         if node.is_none() { log!("no PipeWire node for {path}"); fire(&self.bus, SC.0, path, SC_STREAM, "Stop", &()); }
         node
     }
-    fn watch_cursor(&self, sid: u32, win: u64) -> Option<()> {
+    fn cursor(&self) -> MutexGuard<'_, Cursor> { self.cursor.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// The cursor is followed in one window, the one in use: it is known there before the mouse comes, and the programs, with a `Host`
+    /// each, share one capture. If the Mac's mouse moves over another window of ours, in that one until the next is in use. Not in all:
+    /// at each redraw of anything Mutter asks every stream that tells a cursor, and about every other time it answers with a copy of its
+    /// whole window that nobody reads. With 30 windows shown, one that moved had hundreds of copies made a second.
+    /// For a move it starts `now`, else a little later: windows often close one right after the other, and Mutter 46.2 crashes when a
+    /// capture through memory starts on one that is closing (meta_window_actor_capture_into).
+    fn follow(&'static self, to: Option<u64>, now: bool) {
+        let mut c = self.cursor();
+        if let Some(w) = to { c.of = w; }
+        if self.heard(&c) == Some(2) { return; }
+        c.from = if now { 0 } else { now_us() + 300_000 };
+        if std::mem::replace(&mut c.busy, true) { return; }
+        drop(c);
+        thread::spawn(move || {
+            let (mut last, mut left) = (None, 5);
+            loop {
+                // Mutter tells a shape once, and on a busy PC its first picture leaves before this side listens: then only places come,
+                // or nothing if the mouse rests.
+                for _ in 0..15 { if self.heard(&self.cursor()) != Some(0) { break; } thread::sleep(Duration::from_millis(10)); }
+                let mut c = self.cursor();
+                let on = self.wanted(&c);
+                if on != last { (last, left) = (on, 5); }
+                if left == 0 { if let Some(s) = &c.told { s.told.store(2, Relaxed); } }   // not at each move again
+                if left == 0 || self.heard(&c) == Some(2) { c.busy = false; return; }
+                let (old, from) = (c.told.take(), c.from);
+                drop(c);
+                if let Some(s) = old { self.end(&s); }
+                let Some((sid, win)) = on else { continue };
+                if now_us() < from { thread::sleep(Duration::from_millis(10)); continue; }
+                left -= 1;
+                let s = self.watch_cursor(sid, win);
+                if s.is_none() { thread::sleep(Duration::from_millis(100)); }
+                self.cursor().told = s;
+            }
+        });
+    }
+    /// The stream and the window whose cursor should be followed, if one of them is filmed here.
+    fn wanted(&self, c: &Cursor) -> Option<(u32, u64)> {
+        let streams = self.streams();
+        [c.of, c.used].into_iter().find_map(|w| streams.iter().filter(|(_, (s, _))| s.win == w).map(|(i, _)| (*i, w)).max())
+    }
+    /// What its stream told: 2, all there is, 1, a place without a shape, 0, nothing although the mouse is there, or was over one that
+    /// has closed. None: another one is needed.
+    fn heard(&self, c: &Cursor) -> Option<u8> {
+        if c.told.as_ref().map(|s| (s.sid & !CURSOR, s.win)) != self.wanted(c) { return None; }
+        let here = |w: u64| { let p = self.place.lock().unwrap(); p.0.upgrade().map_or(!p.0.ptr_eq(&Weak::new()), |p| p.win == w) };
+        Some(c.told.as_ref().map_or(2, |s| match s.told.load(Relaxed) { 0 if !here(s.win) => 2, n => n }))
+    }
+    fn watch_cursor(&self, sid: u32, win: u64) -> Option<Arc<Stream>> {
         let o = HashMap::from([("cursor-mode", Value::from(2u32)), ("window-id", Value::from(win))]);
         let path: OwnedObjectPath = call(&self.bus, SC.0, &self.cast, SC_SESSION, "RecordWindow", &(o,))?.body().deserialize().ok()?;
-        let node = self.start(&path)?;
+        let node = self.start(&path, Some(win))?;
         let s = Stream::cursor(sid, win, path.to_string(), self.pipewire.lock().unwrap().clone());
-        self.cursors.lock().unwrap().insert(sid, s.clone());
-        self.order(Cmd::Open(s, node));
-        Some(())
+        self.order(Cmd::Open(s.clone(), node));
+        Some(s)
     }
 
-    fn close(&self, sid: u32) {
+    fn close(&'static self, sid: u32) {
         let Some((s, w)) = self.streams().remove(&sid) else { return };
         s.stop();
         let _ = w.join();
-        let end = |s: &Stream| {
-            let (done, end) = mpsc::channel();
-            self.order(Cmd::Close(s.sid, done));
-            let _ = end.recv_timeout(Duration::from_secs(2));
-            fire(&self.bus, SC.0, &s.path, SC_STREAM, "Stop", &());
-            self.tables().nodes.remove(&s.path);
-        };
-        let cursor = self.cursors.lock().unwrap().remove(&sid);
-        if let Some(c) = cursor { end(&c); }
-        if s.size.is_some() { desktop::remove(&self.bus, || end(&s)) } else { end(&s) }
+        self.follow(None, false);
+        if s.size.is_some() { desktop::remove(&self.bus, || self.end(&s)) } else { self.end(&s) }
+    }
+    fn end(&self, s: &Stream) {
+        let (done, end) = mpsc::channel();
+        self.order(Cmd::Close(s.sid, done));
+        let _ = end.recv_timeout(Duration::from_secs(2));
+        fire(&self.bus, SC.0, &s.path, SC_STREAM, "Stop", &());
+        self.tables().nodes.remove(&s.path);
     }
 
     /// In a filmed window of a Wayland app Mutter multiplies the place of the pointer by the scale of the screen

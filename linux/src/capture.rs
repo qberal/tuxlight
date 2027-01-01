@@ -92,6 +92,7 @@ pub struct Stream {
     pub size: Option<(u32, u32)>, // of a virtual monitor: ours to choose
     outlined: bool, // a menu or a dialog: the Mac needs its outline
     used: Use,
+    pub told: std::sync::atomic::AtomicU8, // of the cursor: 1, its place, 2, its shape
     state: Mutex<State>,
     wake: Condvar,
     to_loop: Mutex<pw::channel::Sender<Cmd>>,
@@ -112,14 +113,14 @@ pub enum Cmd {
 
 impl Stream {
     pub fn new(sid: u32, win: u64, path: String, margins: Margins, size: Option<(u32, u32)>, outlined: bool, to_loop: pw::channel::Sender<Cmd>) -> Arc<Stream> {
-        Arc::new(Stream { sid, win, path, size, outlined, used: Use::Picture, state: Mutex::new(State { run: true, margins, ..Default::default() }), wake: Condvar::new(), to_loop: Mutex::new(to_loop) })
+        Arc::new(Stream { sid, win, path, size, outlined, used: Use::Picture, told: Default::default(), state: Mutex::new(State { run: true, margins, ..Default::default() }), wake: Condvar::new(), to_loop: Mutex::new(to_loop) })
     }
     pub fn unread(sid: u32, win: u64, path: String, size: (u32, u32), to_loop: pw::channel::Sender<Cmd>) -> Arc<Stream> {
         Self::bare(sid, win, path, Some(size), Use::Nothing, to_loop)
     }
     pub fn cursor(sid: u32, win: u64, path: String, to_loop: pw::channel::Sender<Cmd>) -> Arc<Stream> { Self::bare(sid | CURSOR, win, path, None, Use::Cursor, to_loop) }
     fn bare(sid: u32, win: u64, path: String, size: Option<(u32, u32)>, used: Use, to_loop: pw::channel::Sender<Cmd>) -> Arc<Stream> {
-        Arc::new(Stream { sid, win, path, size, outlined: false, used, state: Default::default(), wake: Condvar::new(), to_loop: Mutex::new(to_loop) })
+        Arc::new(Stream { sid, win, path, size, outlined: false, used, told: Default::default(), state: Default::default(), wake: Condvar::new(), to_loop: Mutex::new(to_loop) })
     }
     fn lock(&self) -> MutexGuard<'_, State> { self.state.lock().unwrap_or_else(|e| e.into_inner()) }
     pub fn margins(&self) -> Margins { self.lock().margins }
@@ -510,7 +511,9 @@ fn on_capture(p: &PwStream, s: &Stream, b: Buf) {
 /// pointer in what it films when nothing moves around it, and the two must cover each other exactly.
 unsafe fn on_cursor(s: &Stream, b: &spa_buffer) {
     unsafe {
-        let Some(c) = meta::<spa_meta_cursor>(b, SPA_META_Cursor).filter(|c| c.id != 0 && c.bitmap_offset != 0) else { return };
+        let Some(c) = meta::<spa_meta_cursor>(b, SPA_META_Cursor).filter(|c| c.id != 0) else { return };
+        s.told.fetch_max(1 + (c.bitmap_offset != 0) as u8, Relaxed);
+        if c.bitmap_offset == 0 { return; }
         let bm = (c as *const spa_meta_cursor).cast::<u8>().add(c.bitmap_offset as usize).cast::<spa_meta_bitmap>();
         let (w, h) = ((*bm).size.width as usize, (*bm).size.height as usize);
         if w > 1024 || h > 1024 { return; }
