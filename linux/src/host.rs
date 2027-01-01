@@ -233,6 +233,7 @@ impl Host {
             crate::open::front(t.windows.iter().find(|w| w.focus && !w.popup).map_or("", |w| &w.app));
             for (s, _) in self.streams().values().filter(|(s, _)| !is_area(s.win)) { if let Some((m, _)) = t.margins.get(&s.win) { s.set_margins(*m); } }
         }
+        self.changed.notify_all();
         if TRACE.load(Relaxed) { log!("{} list {}", now_us() / 1000 % 100000, self.tables().windows.iter().filter(|w| w.focus).map(|w| format!("{}x{}", w.w, w.h)).collect::<String>()); }
         self.tell_bars();
         send(b'W', 0, &[json.as_bytes()]);
@@ -305,7 +306,7 @@ impl Host {
                 b'Q' => shell("Close", win),
                 b'R' => { let (w, h) = (f.u16()? as i32, f.u16()? as i32); if TRACE.load(Relaxed) { log!("{} asked {w}x{h}", now_us() / 1000 % 100000); } if let Some(s) = &stream { s.expect_size(w, h); } if win != 0 { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Resize", &(win, w, h)) } }
                 b'l' => {
-                    self.follow(0, 0);
+                    self.follow(self.cursor(), (0, 0));
                     if self.drag().is_none() { fire(&self.bus, SHELL.0, SHELL.1, SHELL.2, "Leave", &()) }   // a drag needs the pointer
                 }
                 b'w' => shell("Redraw", win),
@@ -497,7 +498,7 @@ impl Host {
             call(&self.bus, SC.0, &self.cast, SC_SESSION, "RecordWindow", &(o,))
         };
         let path: OwnedObjectPath = r?.body().deserialize().ok()?;
-        let node = self.start(&path)?;
+        let node = self.start(&path, None)?;
         let t = self.tables();
         let margins = if is_area(win) { Margins::default() } else { t.margins.get(&win).map(|m| m.0).unwrap_or_default() };
         let outlined = is_area(win) || t.windows.iter().any(|w| w.id == win && (w.popup || w.kind == "dialog" || w.kind == "modal"));
@@ -512,10 +513,10 @@ impl Host {
         log!("stream {sid}: window {win} node {node} ready in {} ms", (now_us() - t0) / 1000);
         Some(())
     }
-    /// The PipeWire node of a new stream.
-    fn start(&self, path: &OwnedObjectPath) -> Option<u32> {
+    /// The PipeWire node of a new stream. `of`: it never comes when that window closes meanwhile.
+    fn start(&self, path: &OwnedObjectPath, of: Option<u64>) -> Option<u32> {
         call(&self.bus, SC.0, path, SC_STREAM, "Start", &())?;
-        let (t, _) = self.changed.wait_timeout_while(self.tables(), Duration::from_secs(3), |t| !t.nodes.contains_key(path.as_str())).unwrap_or_else(|e| e.into_inner());
+        let (t, _) = self.changed.wait_timeout_while(self.tables(), Duration::from_secs(3), |t| !t.nodes.contains_key(path.as_str()) && of.is_none_or(|i| t.windows.iter().any(|w| w.id == i))).unwrap_or_else(|e| e.into_inner());
         let node = t.nodes.get(path.as_str()).copied();
         drop(t);
         if node.is_none() { log!("no PipeWire node for {path}"); fire(&self.bus, SC.0, path, SC_STREAM, "Stop", &()); }
@@ -528,11 +529,10 @@ impl Host {
     /// moved had hundreds of copies made a second.
     fn over(&'static self, sid: u32, win: u64) {
         if self.cursor().on.0 == sid || win == DESKTOP || win == 0 || is_area(win) || self.tables().windows.iter().any(|w| w.id == win && w.popup) { return; }
-        self.follow(sid, win);
+        self.follow(self.cursor(), (sid, win));
     }
-    fn follow(&'static self, sid: u32, win: u64) {
-        let mut c = self.cursor();
-        c.on = (sid, win);
+    fn follow(&'static self, mut c: MutexGuard<'_, Cursor>, on: (u32, u64)) {
+        c.on = on;
         if std::mem::replace(&mut c.busy, true) { return; }
         drop(c);
         thread::spawn(move || {
@@ -552,7 +552,7 @@ impl Host {
     fn watch_cursor(&self, sid: u32, win: u64) -> Option<Arc<Stream>> {
         let o = HashMap::from([("cursor-mode", Value::from(2u32)), ("window-id", Value::from(win))]);
         let path: OwnedObjectPath = call(&self.bus, SC.0, &self.cast, SC_SESSION, "RecordWindow", &(o,))?.body().deserialize().ok()?;
-        let node = self.start(&path)?;
+        let node = self.start(&path, Some(win))?;
         let s = Stream::cursor(sid, win, path.to_string(), self.pipewire.lock().unwrap().clone());
         self.order(Cmd::Open(s.clone(), node));
         Some(s)
@@ -562,7 +562,7 @@ impl Host {
         let Some((s, w)) = self.streams().remove(&sid) else { return };
         s.stop();
         let _ = w.join();
-        if self.cursor().on.0 == sid { self.follow(0, 0); }
+        { let c = self.cursor(); if c.on.0 == sid { self.follow(c, (0, 0)); } }   // in one go: the mouse may be on its way to another window
         if s.size.is_some() { desktop::remove(&self.bus, || self.end(&s)) } else { self.end(&s) }
     }
     fn end(&self, s: &Stream) {
