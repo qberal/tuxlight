@@ -11,6 +11,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet, VecDeque},
     rc::Rc,
+    sync::OnceLock,
     time::Duration,
 };
 use tokio::{sync::{Notify, mpsc}, task::spawn_local, time::{Instant, sleep, sleep_until, timeout, timeout_at}};
@@ -78,6 +79,9 @@ struct State {
 
 struct Reader { a11y: Option<Connection>, session: Connection, st: RefCell<State>, heard: Notify, accel: regex_lite::Regex, secret: regex_lite::Regex, theme: String }
 type Me = Rc<Reader>;
+
+/// The one program this Mac app shows, once it has said so: for `Host::known`.
+pub static ONLY: OnceLock<String> = OnceLock::new();
 
 fn say(o: Json) { send(b'J', 0, &[o.to_string().as_bytes()]); }
 /// Pictures: what the user does goes first.
@@ -433,7 +437,7 @@ impl Reader {
 
     fn command(self: &Me, o: Json) {
         let me = self.clone();
-        if let Some(a) = o["only"].as_str() { me.st.borrow_mut().only = Some(a.into()); return; }
+        if let Some(a) = o["only"].as_str() { let _ = ONLY.set(a.into()); me.st.borrow_mut().only = Some(a.into()); return; }
         spawn_local(async move { me.run(o).await });
     }
     async fn run(self: Me, o: Json) {

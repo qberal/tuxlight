@@ -118,6 +118,8 @@ export default class TuxlightExtension extends Extension {
         this._windows = new Map();
         this._healed = new WeakSet();
         this._idle = 0;
+        this._late = null;
+        this._titled = 0;
         this._last = '';
         this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE_XML, this);
         this._dbus.export(Gio.DBus.session, '/io/github/qberal/Tuxlight');
@@ -210,6 +212,8 @@ export default class TuxlightExtension extends Extension {
         if (this._idle)
             GLib.source_remove(this._idle);
         this._idle = 0;
+        clearTimeout(this._late);
+        this._late = null;
         this._displayIds.forEach(id => global.display.disconnect(id));
         this._selection.disconnect(this._selectionId);
         this._selection = null;
@@ -253,7 +257,7 @@ export default class TuxlightExtension extends Extension {
                 this._refilm(w);
             }),
             w.connect('position-changed', changed),
-            w.connect('notify::title', changed),
+            w.connect('notify::title', () => this._retitled()),
             w.connect('notify::minimized', changed),
             w.connect('notify::fullscreen', changed),
             w.connect('shown', changed),
@@ -379,6 +383,23 @@ export default class TuxlightExtension extends Extension {
             }
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    // Some titles never stop changing (a spinner, a counter, the time of a player), and each list goes whole to every Mac app:
+    // four a second at most, after two that leave at once (a page that loads). Anything else that changes takes the titles along.
+    _retitled() {
+        if (this._late)
+            return;
+        const now = GLib.get_monotonic_time() / 1000, wait = Math.ceil(this._titled + 250 - now);
+        if (wait <= 0) {
+            this._titled = Math.max(this._titled + 250, now - 250);
+            this._changed();
+        } else {
+            this._late = setTimeout(() => {
+                this._late = null;
+                this._retitled();
+            }, wait);
+        }
     }
 
     _snapshot() {

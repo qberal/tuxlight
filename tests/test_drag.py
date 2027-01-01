@@ -39,7 +39,7 @@ if "gtk" in what:
     for name, wait, more in (("lache aussitot", 0, {}), ("lache a 30 ms", .03, {}), ("depose apres un envoi", None, dict(lands=True))):
         t = begin(w, 1, W * .75, H * .5, paths=[rel], **more)
         if wait is not None: time.sleep(wait); h.send("d", 1, b"\2")
-        o = told("over", t); r = win("Depots recu"); check(name, bool(o and o[1] and r), (o and f"{(o[0] - t) * 1000:.0f} ms", win("Depots")["title"])); time.sleep(.3)
+        o = told("over", t); r = h.wait(lambda: win("Depots recu"), 1); check(name, bool(o and o[1] and r), (o and f"{(o[0] - t) * 1000:.0f} ms", win("Depots")["title"])); time.sleep(.3)
     t = begin(w, 1, W * .2, H * .5, paths=[rel], lands=True); o = told("over", t); check("depose ou l'app n'en veut pas", bool(o and not o[1]), o and f"{(o[0] - t) * 1000:.0f} ms"); time.sleep(.2)
     t = begin(w, 1, W * .75, H * .5, paths=[rel])   # the mouse runs away while it starts
     for k in range(20): move(1, W * .75 - 6 * k, H * .5); time.sleep(.004)
