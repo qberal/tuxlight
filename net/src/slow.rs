@@ -395,7 +395,7 @@ mod tests {
         } }
     }
     /// Any line, and anything said about it: a copy takes 2.5 times as long at most, 4.5 times if that is nonsense, and ten seconds. Of 100,000 (RUNS, SEED)
-    /// one took longer, 3.5 times: next to pictures that take 135 Mbit/s.
+    /// three took longer, 3.6 times at most: next to pictures that never stop and want more than half of the line.
     #[test]
     fn never_much_slower() {
         let (n, seed) = (std::env::var("RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(150u64), std::env::var("SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(1u64));
