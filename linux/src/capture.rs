@@ -23,7 +23,7 @@ use pw::{
 use std::{
     collections::{HashMap, HashSet},
     ffi::c_void,
-    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, atomic::{AtomicBool, Ordering::Relaxed}, mpsc},
+    sync::{Arc, Condvar, Mutex, MutexGuard, atomic::{AtomicBool, Ordering::Relaxed}, mpsc},
 };
 
 /// The "window" that is the whole desktop.
@@ -31,7 +31,8 @@ pub const DESKTOP: u64 = u64::MAX;
 /// TL_TRACE=1: every capture and what became of it. TL_SHM=1: no zero-copy, for the tests.
 pub static TRACE: AtomicBool = AtomicBool::new(false);
 pub static SHM: AtomicBool = AtomicBool::new(false);
-pub static CURSORS: OnceLock<cursor::Known> = OnceLock::new();
+/// Made by a thread of the host. Only a cursor that comes before it is there waits: GNOME does not tell it again until it changes.
+pub static CURSORS: std::sync::LazyLock<cursor::Known> = std::sync::LazyLock::new(cursor::known);
 
 /// The invisible shadow around a window: left, top, right, bottom.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -492,7 +493,7 @@ unsafe fn on_cursor(s: &Stream, b: &spa_buffer) {
                 std::ptr::copy_nonoverlapping(bm.cast::<u8>().add((*bm).offset as usize + y * (*bm).stride as usize), row.as_mut_ptr(), w * 4);
             }
         }
-        let name = CURSORS.get().and_then(|t| t.name(&px, w, h));
+        let name = CURSORS.name(&px, w, h);
         let sid = s.sid & !CURSOR;
         if let Some(n) = name.filter(|n| s.win != DESKTOP || *n == "none") { return send(b'c', sid, &[n.as_bytes()]); }
         let mut head = Vec::new();

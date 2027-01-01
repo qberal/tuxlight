@@ -4,7 +4,7 @@ use crate::{
     SHELL,
     capture::{self, Cmd, DESKTOP, Margins, SHM, Stream, TRACE},
     clipboard::{self, Event},
-    cursor, desktop, drag::{self, Load, Said, Way}, files, gpu, log,
+    desktop, drag::{self, Load, Said, Way}, files, gpu, log,
     proto::{self, Fields, now_us, send},
     reader, screen,
 };
@@ -115,7 +115,7 @@ pub fn run() -> Result<(), Error> {
     let bus = Connection::session()?;
     gpu::init().map_err(|e| format!("VAAPI: {e}"))?;
     wait_unlocked(&bus);
-    let cursors = thread::spawn(cursor::known);
+    thread::spawn(|| std::sync::LazyLock::force(&capture::CURSORS));
 
     let signals = MessageIterator::from(&bus);
     let dbus = DBusProxy::new(&bus)?;
@@ -132,7 +132,6 @@ pub fn run() -> Result<(), Error> {
 
     let (tx, rx) = pw::channel::channel();
     let (up, ready) = mpsc::channel();
-    let _ = capture::CURSORS.set(cursors.join().unwrap_or_default());
     thread::Builder::new().name("pipewire".into()).spawn(move || capture::run(rx, up))?;
     if !ready.recv()? { return Err("no PipeWire".into()); }
     let clipboard = clipboard::start(bus.clone(), input.to_string());
