@@ -79,7 +79,7 @@ fn write(kind: u8, sid: u32, parts: &[&[u8]]) {
     head[..4].copy_from_slice(&(parts.iter().map(|p| p.len()).sum::<usize>() as u32).to_le_bytes());
     head[4] = kind;
     head[5..].copy_from_slice(&sid.to_le_bytes());
-    if kind == b'V' { lock(&TCP).left(sid, parts); }
+    if kind == b'V' { lock(&TCP).left(now_us(), sid, parts); }
     write_all(&head);
     parts.iter().for_each(|p| write_all(p));
 }
@@ -109,7 +109,7 @@ pub struct Room {
     pub rate: f64,
 }
 pub fn room() -> Room {
-    let Some(w) = net() else { return lock(&TCP).room() };
+    let Some(w) = net() else { return lock(&TCP).room(now_us()) };
     let s = w.state();
     // A radio that is deaf for 100 ms gets the newest picture first when it listens again.
     Room { pictures: 4 + ((s.best_rtt + 110_000.) / 16_667.) as u32, full: s.unsent > s.budget * 4000., rate: s.budget }
@@ -119,29 +119,36 @@ pub fn want(rate: f64) { if let Some(w) = net() { w.with(|c| c.pace.want(now_us(
 /// Nobody looks at that stream any more.
 pub fn hide(sid: u32) { if let Some(w) = net() { w.with(|c| c.hide(sid)); } lock(&TCP).hide(sid); }
 /// That picture is on the Mac's screen.
-pub fn shown(sid: u32, seq: u32) { lock(&TCP).shown(sid, seq); }
+pub fn shown(sid: u32, seq: u32) { lock(&TCP).shown(now_us(), sid, seq); }
 
 /// Through SSH only the Mac can tell what has arrived, one picture at a time.
 #[derive(Default)]
-struct Tcp { pace: Pace, away: HashMap<(u32, u32), (Stamp, usize)> }
+struct Tcp { pace: Pace, away: HashMap<(u32, u32), (Stamp, usize)>, held: bool }
 static TCP: std::sync::LazyLock<Mutex<Tcp>> = std::sync::LazyLock::new(Default::default);
 impl Tcp {
-    fn left(&mut self, sid: u32, parts: &[&[u8]]) {
+    fn left(&mut self, now: u64, sid: u32, parts: &[&[u8]]) {
         let Some(seq) = parts[0].get(9..13).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes) else { return };
         let n = parts.iter().map(|p| p.len()).sum();
-        if self.away.is_empty() { self.pace.idle(); }
-        let s = self.pace.sent(now_us(), n);
+        // Only what had to wait shows how fast the line is. A film sends what it has: taken for the speed of the line it got 0.8 of that, and so on, down to the coarsest pictures.
+        if !std::mem::take(&mut self.held) && (self.pace.inflight + n) as f64 <= self.most() { self.pace.idle(); }
+        let s = self.pace.sent(now, n);
         self.away.insert((sid, seq), (s, n));
     }
-    fn shown(&mut self, sid: u32, seq: u32) {
+    fn shown(&mut self, now: u64, sid: u32, seq: u32) {
         let Some((s, n)) = self.away.remove(&(sid, seq)) else { return };
         self.pace.acked(n);
-        self.pace.answer(now_us(), s, 0);
+        self.pace.answer(now, s, 0);
     }
-    fn hide(&mut self, sid: u32) { let Tcp { pace, away } = self; away.retain(|k, (_, n)| { if k.0 == sid { pace.forget(*n); } k.0 != sid }); }
-    fn room(&self) -> Room {
-        let (rtt, rate) = (self.pace.min_rtt() as f64, self.pace.budget());
-        Room { pictures: 2 + ((rtt + 20_000.) / 16_667.) as u32, full: self.pace.inflight as f64 > rate * (rtt + 30_000.) && !self.away.is_empty(), rate }
+    fn hide(&mut self, sid: u32) { let Tcp { pace, away, .. } = self; away.retain(|k, (_, n)| { if k.0 == sid { pace.forget(*n); } k.0 != sid }); }
+    /// More bytes than that on their way wait somewhere. While the speed is a guess only a few pictures: where packets get lost, more of them kept the keys waiting for seconds.
+    fn most(&self) -> f64 { (self.pace.budget() * (self.pace.min_rtt() as f64 * 1.25 + 30_000.)).min(if self.pace.sure() { f64::MAX } else { 90_000. }) }
+    fn room(&mut self, now: u64) -> Room {
+        // An answer that is overdue says so sooner than the bytes do. A little may follow all the same: TCP notices a lost packet by what comes behind it.
+        let (rtt, late) = (self.pace.min_rtt(), |at: u64| now.saturating_sub(at) > self.pace.min_rtt() * 5 / 4 + 30_000);
+        let full = self.pace.inflight as f64 > if self.away.values().any(|a| late(a.0.at)) { self.most().min(20_000.) } else { self.most() };
+        self.held |= full;
+        // One for each window all the same: a key does not wait until the film in another one is through.
+        Room { pictures: if full { 1 } else { 2 + ((rtt + 20_000) / 16_667) as u32 }, full: false, rate: self.pace.budget() }
     }
 }
 
@@ -227,4 +234,47 @@ macro_rules! number { ($($n:ident)*) => { $( pub fn $n(&mut self) -> Option<$n> 
 } )* } }
 impl Fields<'_> {
     number!(u8 u16 u32 u64 f32);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Through SSH: 30 pictures a second of `most` bytes at best for `s` seconds, 2.5 bytes per microsecond, 40 ms there and back. What the last ones got.
+    fn film(t: &mut Tcp, most: f64, s: u32) -> f64 {
+        let (mut on_way, mut free, mut got) = (std::collections::VecDeque::<(u64, u32)>::new(), 0, 0.);
+        for i in 0..s * 30 {
+            let now = 1_000_000 + i as u64 * 33_333;
+            while let Some(&(at, seq)) = on_way.front().filter(|p| p.0 <= now) { t.shown(at, 1, seq); on_way.pop_front(); }
+            let room = t.room(now);
+            if on_way.len() >= room.pictures as usize || room.full { continue; }
+            got = (room.rate * 14_000.).min(most);
+            let mut head = [0; 13]; head[9..].copy_from_slice(&i.to_le_bytes());
+            t.left(now, 1, &[&head, &vec![0; got as usize]]);
+            free = now.max(free) + (got / 2.5) as u64;
+            on_way.push_back((free + 40_000, i));
+        }
+        got
+    }
+    #[test]
+    fn a_film_keeps_its_quality() {
+        let got = film(&mut Tcp::default(), 30_000., 30);
+        assert!(got > 10_000., "{got} bytes for a picture");
+    }
+    #[test]
+    fn the_film_does_not_stop_the_keys() {
+        let mut t = Tcp::default();
+        film(&mut t, 30_000., 5);
+        // Nothing comes back any more: one picture for each window, no second one.
+        let room = t.room(7_000_000);
+        assert!(room.pictures == 1 && !room.full);
+    }
+    #[test]
+    fn a_guess_sends_little() {
+        let (mut t, mut n) = (Tcp::default(), 0u32);
+        while t.room(1_000_000).pictures > 1 {
+            let mut head = [0; 13]; head[9..].copy_from_slice(&n.to_le_bytes()); n += 1;
+            t.left(1_000_000, 1, &[&head, &[0; 30_000]]);
+        }
+        assert!(n <= 4, "{n} pictures before the first answer");
+    }
 }
