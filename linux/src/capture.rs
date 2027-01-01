@@ -193,6 +193,8 @@ impl Stream {
             if let Some((o, _)) = old { self.give_back(o); }
             s = self.lock();
         }
+        // The Mac let go while the last one was still on its way out, and does not answer for it. Through SSH that held back every other window.
+        proto::hide(self.sid);
     }
 
     fn encode(&self, b: Buf, crop: Rect, captured: u64, enc: &mut Coder, mask: &mut Mask, seq: &mut u32, fine: &mut Fine, rate: f64) {
