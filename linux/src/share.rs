@@ -12,6 +12,7 @@ use std::{
     ffi::{CString, OsStr, OsString},
     fs, io,
     io::{Read, Write},
+    net::Shutdown, os::fd::AsRawFd,
     os::unix::{ffi::{OsStrExt, OsStringExt}, fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink}, net::{UnixListener, UnixStream}},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, atomic::{AtomicBool, Ordering::Relaxed}},
@@ -558,19 +559,28 @@ impl Share {
         let (id, t) = (i.handle().ok()?, self.tree());
         Some(t.path(id).ok()?.strip_prefix(&t.root).ok()?.starts_with(files::PASSING))
     }
-    /// The one thread that waits for the disks of what is lent.
-    fn wait_for_lent(&self) {
+    /// Waits for the disks of what is lent, one call after the other.
+    fn ask_disks(&self, line: &Arc<Line>) {
+        let _over = Over(line.clone());
         loop {
-            let c = { let mut q = lent_calls(); loop { match q.front() { Some(c) => break c.clone(), None => q = CALLS.1.wait(q).unwrap() } } };
+            let c = { let mut q = line.calls(); loop { if q.over { return; } if let Some(c) = q.wait.front().cloned() { q.asked = Some(Instant::now()); break c; } q = line.more.wait(q).unwrap_or_else(|e| e.into_inner()); } };
             let a = self.answer(&c.asks);
-            let mut q = lent_calls();
-            if q.front().is_some_and(|f| Arc::ptr_eq(f, &c)) { q.pop_front(); drop(q); if let Some(a) = a { let _ = say(&c.to, &a); } }
+            let mut q = line.calls();
+            q.asked = None;
+            if q.wait.front().is_some_and(|f| Arc::ptr_eq(f, &c)) { q.wait.pop_front(); drop(q); if let Some(a) = a && line.say(&a).is_err() { return; } }
         }
     }
 
-    fn talk(&self, mut s: UnixStream) -> io::Result<()> {
-        let to = Arc::new(Mutex::new(s.try_clone()?));
+    fn talk(&'static self, s: UnixStream) -> io::Result<()> {
+        let line = Arc::new(Line { s, saying: Mutex::new(()), calls: Mutex::default(), more: Condvar::new() });
+        let (_over, other) = (Over(line.clone()), line.clone());
+        thread::Builder::new().name("lent".into()).spawn(move || self.ask_disks(&other))?;
+        self.hear(&line)
+    }
+    fn hear(&self, line: &Line) -> io::Result<()> {
+        let mut s = &line.s;
         loop {
+            line.lose_patience()?;
             let mut m = vec![];
             loop { // a message may come in several pieces
                 let mut h = [0; 4];
@@ -584,34 +594,41 @@ impl Share {
                 if last { break; }
             }
             if self.passes(&m) == Some(true) {
-                let (c, mut q) = (Arc::new(Call { to: to.clone(), asks: m, since: Instant::now() }), lent_calls());
-                if q.len() < WAITING { q.push_back(c); CALLS.1.notify_all(); } else { drop(q); refuse(&c); }
-            } else if let Some(a) = self.answer(&m) { say(&to, &a)?; }
+                let (c, mut q) = (Arc::new(Call { asks: m, since: Instant::now() }), line.calls());
+                if q.wait.len() < WAITING { q.wait.push_back(c); line.more.notify_all(); } else { drop(q); line.refuse(&c)?; }
+            } else if let Some(a) = self.answer(&m) { line.say(&a)?; }
         }
     }
 }
 
-/// A call about something that is lent. Its disk may be slow, asleep or gone for good, and macOS takes the whole folder away when one question stays
-/// open: these wait in a line of their own, and get an error after `PATIENCE`, or at once when the line is full.
-struct Call { to: Arc<Mutex<UnixStream>>, asks: Vec<u8>, since: Instant }
-static CALLS: (Mutex<VecDeque<Arc<Call>>>, Condvar) = (Mutex::new(VecDeque::new()), Condvar::new());
+/// A connection. Calls about something that is lent wait in a line of their own, for a thread of their own: its disk may be slow, asleep or gone for
+/// good, and macOS takes the whole folder away when one question stays open. The connection ends with either of its threads, and they end with it.
+struct Line { s: UnixStream, saying: Mutex<()>, calls: Mutex<Calls>, more: Condvar }
+#[derive(Default)]
+struct Calls { wait: VecDeque<Arc<Call>>, asked: Option<Instant>, over: bool } // `asked`: since when a disk is being asked about the first one
+struct Call { asks: Vec<u8>, since: Instant }
 const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 8000 });
 const WAITING: usize = 4096;
-fn lent_calls() -> MutexGuard<'static, VecDeque<Arc<Call>>> { CALLS.0.lock().unwrap_or_else(|e| e.into_inner()) }
-/// In the words of RPC: the system failed.
-fn refuse(c: &Call) { let _ = say(&c.to, &[&c.asks[..4], &[0, 0, 0, 1], &[0; 15], &[5]].concat()); }
-fn say(to: &Mutex<UnixStream>, a: &[u8]) -> io::Result<()> {
-    to.lock().unwrap_or_else(|e| e.into_inner()).write_all(&[&(a.len() as u32 | 1 << 31).to_be_bytes(), a].concat())
-}
-fn lose_patience() {
-    loop {
-        let mut q = lent_calls();
-        while let Some(left) = q.front().map_or(Some(Duration::from_secs(3600)), |c| PATIENCE.checked_sub(c.since.elapsed())) { q = CALLS.1.wait_timeout(q, left).unwrap().0; }
-        let c = q.pop_front();
-        drop(q);
-        if let Some(c) = c { refuse(&c); }
+impl Line {
+    fn calls(&self) -> MutexGuard<'_, Calls> { self.calls.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn say(&self, a: &[u8]) -> io::Result<()> {
+        let _one = self.saying.lock().unwrap_or_else(|e| e.into_inner());
+        (&self.s).write_all(&[&(a.len() as u32 | 1 << 31).to_be_bytes(), a].concat())
+    }
+    /// In the words of RPC: the system failed.
+    fn refuse(&self, c: &Call) -> io::Result<()> { self.say(&[&c.asks[..4], &[0, 0, 0, 1], &[0; 15], &[5]].concat()) }
+    /// Until the Mac says something: an error for what has waited longer than `PATIENCE` for a silent disk. The time in which the Mac takes its
+    /// answers slowly, because of its line, does not count.
+    fn lose_patience(&self) -> io::Result<()> {
+        loop {
+            let late = { let mut q = self.calls(); let Some(c) = q.wait.front() else { return Ok(()) }; if q.asked.is_some_and(|t| t.elapsed().min(c.since.elapsed()) > PATIENCE) { q.wait.pop_front() } else { None } };
+            let mut next = libc::pollfd { fd: self.s.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            if let Some(c) = late { self.refuse(&c)?; } else if unsafe { libc::poll(&mut next, 1, PATIENCE.as_millis() as i32 / 16) } != 0 { return Ok(()); }
+        }
     }
 }
+struct Over(Arc<Line>);
+impl Drop for Over { fn drop(&mut self) { let _ = self.0.s.shutdown(Shutdown::Both); *self.0.calls() = Calls { over: true, ..Default::default() }; self.0.more.notify_all(); } }
 
 enum Place<T> { Memory(T), Disk(PathBuf) }
 const LENT: u32 = 0o444;
@@ -726,43 +743,115 @@ mod lent {
         }
     }
 
+    /// The Mac's end of a connection.
+    struct Mac(UnixStream);
+    impl Mac {
+        fn new() -> (Mac, UnixStream) {
+            let (mac, pc) = UnixStream::pair().unwrap();
+            mac.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
+            mac.set_write_timeout(Some(Duration::from_secs(9))).unwrap();
+            (Mac(mac), pc)
+        }
+        /// Connected as in `serve`.
+        fn talks(share: &'static Share) -> (Mac, thread::JoinHandle<io::Result<()>>) { let (mac, pc) = Mac::new(); (mac, thread::spawn(move || share.talk(pc))) }
+        fn asks(&self, id: u32, call: u32, more: Vec<u8>) {
+            let mut o = Out::default();
+            for v in [id, 0, 2, 100003, 3, call, 0, 0, 0, 0] { o.u32(v); }
+            o.0.extend(more);
+            (&self.0).write_all(&[&(o.0.len() as u32 | 1 << 31).to_be_bytes(), &o.0[..]].concat()).unwrap();
+        }
+        fn reads(&self, id: u32, file: u64, n: usize) { self.asks(id, 6, about(file, |o| { o.u64(0); o.u32(n as u32); })); }
+        /// The next answer: to which call, 0 or the error of RPC, its length.
+        fn hears(&self) -> io::Result<(u32, u32, usize)> {
+            let mut n = [0; 4];
+            (&self.0).read_exact(&mut n)?;
+            let mut b = vec![0; (number(&n) & 0x7fff_ffff) as usize];
+            (&self.0).read_exact(&mut b)?;
+            Ok((number(&b), number(&b[20..]), b.len()))
+        }
+    }
+    const READ: usize = 24 + 4 + 88 + 12; // the length of an answer to READ, without what was read
+    /// Waits until that is so.
+    fn soon(what: &str, so: impl Fn() -> bool) { let since = Instant::now(); while !so() { assert!(since.elapsed() < Duration::from_secs(9), "{what}"); thread::sleep(Duration::from_millis(5)); } }
+    fn ends(t: thread::JoinHandle<io::Result<()>>) { soon("the connection ends", || t.is_finished()); t.join().unwrap().unwrap_err(); }
+    /// How many threads ask disks.
+    fn asking() -> usize { fs::read_dir("/proc/self/task").unwrap().flatten().filter(|t| fs::read_to_string(t.path().join("comm")).is_ok_and(|n| n == "lent\n")).count() }
+
     /// While a disk is silent, what is lent waits in its own line and is refused in the end; the home folder answers all along.
     #[test]
     fn a_silent_disk_stops_nothing_else() {
         let h = Here::new("silent");
-        let (mac, pc) = UnixStream::pair().unwrap();
-        mac.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
-        mac.set_write_timeout(Some(Duration::from_secs(9))).unwrap();
-        let share = h.share;
-        thread::spawn(move || share.talk(pc));
-        let asks = |id: u32, call: u32, more: Vec<u8>| { let mut o = Out::default(); for v in [id, 0, 2, 100003, 3, call, 0, 0, 0, 0] { o.u32(v); } o.0.extend(more); o.0 };
-        let read = |id| asks(id, 6, about(h.id, |o| { o.u64(0); o.u32(4096); }));
-        let send = |m: &[u8]| (&mac).write_all(&[&(m.len() as u32 | 1 << 31).to_be_bytes(), m].concat()).unwrap();
-        let get = || { let mut n = [0; 4]; (&mac).read_exact(&mut n).unwrap(); let mut b = vec![0; (number(&n) & 0x7fff_ffff) as usize]; (&mac).read_exact(&mut b).unwrap(); (number(&b), number(&b[20..]), b.len()) };
-        // Nobody waits for the disk yet: as if it never said anything.
-        for id in 1..=WAITING as u32 + 1 { send(&read(id)); }
-        send(&asks(1000, 1, about(ROOT, |_| {})));
-        assert_eq!(get(), (WAITING as u32 + 1, 5, 24)); // the line is full: an error at once
-        assert_eq!(get().0, 1000);
-        thread::spawn(lose_patience);
-        for id in 1..=WAITING as u32 { assert_eq!(get(), (id, 5, 24)); }
+        let (mac, pc) = Mac::new();
+        let line = Arc::new(Line { s: pc, saying: Mutex::new(()), calls: Mutex::default(), more: Condvar::new() });
+        let (_over, share, ears, asks) = (Over(line.clone()), h.share, line.clone(), line.clone());
+        thread::spawn(move || share.hear(&ears));
+        // Nobody asks the disk yet.
+        for id in 1..=WAITING as u32 + 1 { mac.reads(id, h.id, 4096); }
+        mac.asks(5000, 1, about(ROOT, |_| {}));
+        assert_eq!(mac.hears().unwrap(), (WAITING as u32 + 1, 5, 24)); // the line is full: an error at once
+        assert_eq!(mac.hears().unwrap().0, 5000);
+        // It is asked, and never says anything.
+        line.calls().asked = Some(Instant::now());
+        for id in 1..=WAITING as u32 { assert_eq!(mac.hears().unwrap(), (id, 5, 24)); }
+        let since = Instant::now(); // who comes later has as much time as the others: a disk may take a while to wake
+        mac.reads(5001, h.id, 4096);
+        assert_eq!(mac.hears().unwrap(), (5001, 5, 24));
+        assert!(since.elapsed() >= PATIENCE);
         // It speaks again.
-        thread::spawn(|| share.wait_for_lent());
-        send(&read(2000));
-        assert_eq!(get(), (2000, 0, 24 + 4 + 88 + 12 + 4096));
+        thread::spawn(move || share.ask_disks(&asks));
+        mac.reads(5002, h.id, 4096);
+        assert_eq!(mac.hears().unwrap(), (5002, 0, READ + 4096));
         // An answer that comes after the refusal is not sent: nobody has asked for it any more.
-        let disk = share.tree();
-        let (other, far) = UnixStream::pair().unwrap();
-        lent_calls().push_back(Arc::new(Call { to: Arc::new(Mutex::new(far)), asks: read(3000), since: Instant::now() }));
-        CALLS.1.notify_all();
-        let mut b = [0; 28];
-        (&other).read_exact(&mut b).unwrap();
-        assert_eq!((number(&b[4..]), number(&b[24..])), (3000, 5));
+        let disk = h.share.owner.lock().unwrap(); // as if: asking needs it, hearing does not
+        mac.reads(5003, h.id, 4096);
+        assert_eq!(mac.hears().unwrap(), (5003, 5, 24));
         drop(disk);
-        send(&read(3001));
-        assert_eq!(get().0, 3001);
-        other.set_nonblocking(true).unwrap();
-        assert!((&other).read(&mut b).map_or_else(|e| e.kind() == io::ErrorKind::WouldBlock, |n| n == 0));
+        mac.reads(5004, h.id, 4096);
+        assert_eq!(mac.hears().unwrap().0, 5004);
+    }
+
+    /// A Mac that takes its answers slowly, because of its line, is refused nothing: 4 MB, left alone for longer than the patience lasts.
+    #[test]
+    fn a_slow_line_is_no_silent_disk() {
+        let h = Here::new("slow");
+        let (mac, _) = Mac::talks(h.share);
+        for id in 0..16 { mac.reads(id, h.id, MOST); }
+        thread::sleep(PATIENCE * 2);
+        for id in 0..16 { assert_eq!(mac.hears().unwrap(), (id, 0, READ + MOST)); }
+    }
+
+    /// A connection that nobody reads any more, one that closes, one whose thread panics: the others do not notice, and nothing stays behind.
+    #[test]
+    fn each_connection_for_itself() {
+        let h = Here::new("others");
+        soon("those of other tests are gone", || asking() == 0);
+        let ((left, t1), (mac, t2)) = (Mac::talks(h.share), Mac::talks(h.share));
+        let fine = |m: &Mac| { m.reads(1, h.id, 4096); assert_eq!(m.hears().unwrap(), (1, 0, READ + 4096)); };
+        for id in 0..16 { left.reads(id, h.id, MOST); }
+        thread::sleep(Duration::from_millis(50));
+        fine(&mac);
+        left.0.shutdown(Shutdown::Write).unwrap(); // as the line of an old session: it says nothing more, and is not read either
+        ends(t1);
+        soon("only the other one is left", || asking() == 1);
+        fine(&mac);
+        // Closed while the disk is silent: only the thread that asks it has to stay, and no longer than that.
+        let (gone, t3) = Mac::talks(h.share);
+        let disk = h.share.owner.lock().unwrap();
+        gone.reads(1, h.id, 4096);
+        thread::sleep(Duration::from_millis(50));
+        drop(gone);
+        ends(t3);
+        assert_eq!(asking(), 2);
+        drop(disk);
+        soon("the disk spoke", || asking() == 1);
+        // A panic ends the connection, as it does without anything lent: macOS makes a new one.
+        let _ = thread::scope(|t| t.spawn(|| { let _o = h.share.owner.lock(); panic!("on purpose") }).join());
+        mac.reads(1, h.id, 4096);
+        assert!(mac.hears().is_err());
+        ends(t2);
+        h.share.owner.clear_poison();
+        fine(&Mac::talks(h.share).0);
+        soon("nothing stays behind", || asking() == 0);
     }
 
     /// The tree is free while the disk is asked. Instead of a slow disk, a path that takes long to walk: 39 links, each of them through a thousand folders.
@@ -794,8 +883,6 @@ pub fn serve(socket: &str, folder: Option<&str>) -> io::Result<()> {
     fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
     let tree = Tree { root, nodes: HashMap::new(), ids: HashMap::new(), litter: HashMap::new(), last: ROOT, lists: VecDeque::new() };
     let share: &'static Share = Box::leak(Box::new(Share { tree: Mutex::new(tree), boot: crate::proto::now_us(), owner: Mutex::new((501, 20)) }));
-    thread::spawn(|| share.wait_for_lent());
-    thread::spawn(lose_patience);
     thread::spawn(move || for s in l.incoming().flatten() {
         thread::spawn(move || if let Err(e) = share.talk(s) && e.kind() != io::ErrorKind::UnexpectedEof { log!("files: {e}") });
     });
