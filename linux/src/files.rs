@@ -15,7 +15,7 @@ pub fn landing(names: &[String]) -> Vec<PathBuf> { let to = folder(); names.iter
 
 /// As programs write it in a list of files.
 pub fn uri(p: &Path) -> String {
-    p.to_string_lossy().bytes().fold("file://".to_string(), |mut s, b| { if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) { s.push(b as char) } else { s += &format!("%{b:02X}") } s })
+    std::os::unix::ffi::OsStrExt::as_bytes(p.as_os_str()).iter().fold("file://".to_string(), |mut s, &b| { if b.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&b) { s.push(b as char) } else { s += &format!("%{b:02X}") } s })
 }
 
 /// What a program gets when files are dropped on it or pasted.

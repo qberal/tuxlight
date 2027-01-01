@@ -41,7 +41,8 @@ fn main() {
         if std::env::var_os("XDG_RUNTIME_DIR").is_none() { std::env::set_var("XDG_RUNTIME_DIR", &run); }
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={run}/bus")); }
     }
-    let a: Vec<String> = std::env::args().skip(1).collect();
+    // A file name in an old encoding is no text: as an address it can be written.
+    let a: Vec<String> = std::env::args_os().skip(1).map(|a| a.into_string().unwrap_or_else(|a| files::uri(&std::path::absolute(&a).unwrap_or(a.into())))).collect();
     let a: Vec<&str> = a.iter().map(String::as_str).collect();
     let r: Result<(), Box<dyn std::error::Error>> = match a[..] {
         ["host"] => host::run(),

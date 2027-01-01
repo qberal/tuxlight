@@ -162,6 +162,8 @@ pub fn run(args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let web = |a: &str| a.split_once(':').filter(|(s, _)| s.len() > 1 && *s != "file" && s.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))).map(|(s, _)| s.to_lowercase());
     let (urls, rest): (Vec<&str>, Vec<&str>) = args.iter().partition(|a| web(a).is_some() && !Path::new(a).exists());
     let paths: Vec<PathBuf> = rest.iter().filter_map(|a| files::path_of(a).or_else(|| std::path::absolute(a).ok())).collect();
+    // A name in an old encoding cannot be told to the Mac: that file opens here.
+    let (paths, odd): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| p.to_str().is_some());
     let kinds = types(&paths);
     let all: Vec<(String, String)> = paths.iter().map(|p| files::uri(p)).zip(kinds.clone()).chain(urls.iter().map(|u| (u.to_string(), format!("x-scheme-handler/{}", web(u).unwrap_or_default())))).collect();
     let ask = || -> io::Result<Vec<usize>> {
@@ -172,7 +174,7 @@ pub fn run(args: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
         let o: Json = serde_json::from_str(&line)?;
         Ok(o["pc"].as_array().into_iter().flatten().filter_map(|i| Some(i.as_u64()? as usize)).collect())
     };
-    let left = ask().unwrap_or_else(|_| (0..all.len()).collect());
-    here(&left.into_iter().filter_map(|i| all.get(i).cloned()).collect::<Vec<_>>());
+    let left = if all.is_empty() { vec![] } else { ask().unwrap_or_else(|_| (0..all.len()).collect()) };
+    here(&left.into_iter().filter_map(|i| all.get(i).cloned()).chain(odd.iter().map(|p| files::uri(p)).zip(types(&odd))).collect::<Vec<_>>());
     Ok(())
 }
