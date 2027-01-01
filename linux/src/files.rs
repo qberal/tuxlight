@@ -31,7 +31,7 @@ pub fn real(p: &str) -> PathBuf {
         let known = fs::read_dir(&at).ok().and_then(|d| d.flatten().find(|e| e.file_name().to_str().is_some_and(|m| same(m, n))));
         known.map_or(at.join(n), |e| e.path())
     });
-    elsewhere(&at).unwrap_or(at)
+    elsewhere(&crate::apps::home(), &at).unwrap_or(at)
 }
 
 pub fn path_of(uri: &str) -> Option<PathBuf> {
@@ -80,13 +80,13 @@ pub fn lent(p: &Path) -> Option<String> {
 }
 const LARGE: u64 = 16 << 20;
 const MARK: &str = "tuxlight:";
-const PASSING: &str = ".cache/tuxlight/vers-le-mac";
+pub const PASSING: &str = ".cache/tuxlight/vers-le-mac";
 pub fn lends(link: &[u8]) -> bool { link.starts_with(MARK.as_bytes()) }
-/// Where the file is that `lent` left there.
-pub fn elsewhere(p: &Path) -> Option<PathBuf> {
-    if !p.parent()?.parent()?.ends_with(PASSING) { return None; }
+/// Where the file is that `lent` left there, in this home folder and nowhere else: an archive may bring links that look the same.
+pub fn elsewhere(home: &Path, p: &Path) -> Option<PathBuf> {
+    if p.strip_prefix(home).ok()?.parent()?.parent()? != Path::new(PASSING) { return None; }
     let to = fs::read_link(p).ok()?.into_os_string().into_vec();
-    Some(OsString::from_vec(to.strip_prefix(MARK.as_bytes())?.to_vec()).into())
+    Some(PathBuf::from(OsString::from_vec(to.strip_prefix(MARK.as_bytes())?.to_vec()))).filter(|p| p.is_absolute())
 }
 
 /// What the extension read of a drag in GNOME, for the Mac: files, addresses, text. Nothing when the drag is over, or only means something to its app.

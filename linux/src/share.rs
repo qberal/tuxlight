@@ -14,8 +14,9 @@ use std::{
     io::{Read, Write},
     os::unix::{ffi::{OsStrExt, OsStringExt}, fs::{DirBuilderExt, FileExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink}, net::{UnixListener, UnixStream}},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, atomic::{AtomicBool, Ordering::Relaxed}},
+    sync::{Arc, Condvar, Mutex, MutexGuard, atomic::{AtomicBool, Ordering::Relaxed}},
     thread,
+    time::{Duration, Instant},
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -88,6 +89,8 @@ impl Tree {
         while id != ROOT { let (up, n) = self.nodes.get(&id).ok_or(STALE)?; names.push(n); id = *up; if names.len() > 512 { return Err(STALE); } }
         Ok(names.iter().rev().fold(self.root.clone(), |p, n| p.join(n)))
     }
+    /// Where a file is read, and the rights it may show. One that files.rs lends from elsewhere is only read: to all the rest it is a link that leads nowhere.
+    fn there(&self, p: PathBuf) -> (PathBuf, u32) { files::elsewhere(&self.root, &p).map_or((p, 0o7777), |q| (q, LENT)) }
     fn id(&mut self, folder: u64, name: &OsStr) -> u64 {
         if let Some(i) = self.ids.get(&(folder, name.to_owned())) { return *i; }
         self.last += 1;
@@ -139,7 +142,7 @@ fn apply(p: &Path, s: &Set) -> Answer {
     let m = fs::symlink_metadata(p).map_err(code)?;
     if let Some(n) = s.size {
         if !m.is_file() { return Err(if m.is_dir() { ISDIR } else { INVAL }); }
-        if n != m.len() { file(p, true)?.set_len(n).map_err(code)?; }
+        if n != m.len() { file(p, true, true)?.set_len(n).map_err(code)?; }
     }
     if s.atime.is_some() || s.mtime.is_some() {
         let keep = libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT };
@@ -162,7 +165,7 @@ impl Share {
     fn attributes(&self, o: &mut Out, id: u64, who: (u32, u32)) -> Answer {
         let mut t = self.tree();
         if let Some(l) = t.litter(id) { let (n, mode, time) = (l.data.len() as u64, l.mode, l.time); fattr(o, 1, mode, 1, who, n, n, 0, 1 << 63 | id, [time; 3]); return Ok(()); }
-        let (p, rights) = there(t.path(id)?);
+        let (p, rights) = t.there(t.path(id)?);
         drop(t);
         let m = fs::symlink_metadata(&p).map_err(|e| if code(e) == NOENT { STALE } else { IO })?;
         self.known(o, &m, rights, who);
@@ -237,13 +240,13 @@ impl Share {
                 let (id, asked) = (i.handle()?, i.u32()?);
                 *tail = Tail::After(id);
                 let mut t = self.tree();
-                let may = if t.litter(id).is_some() { 63 } else {
-                    let (p, rights) = there(t.path(id)?);
+                let may = if t.litter(id).is_some() { drop(t); 63 } else {
+                    let (p, rights) = t.there(t.path(id)?);
+                    drop(t); // the disk may take its time
                     let p = c(&p)?;
                     let can = |m| (m == libc::R_OK || rights != LENT) && unsafe { libc::access(p.as_ptr(), m) } == 0;
                     (if can(libc::R_OK) { 1 } else { 0 }) | if can(libc::W_OK) { 4 | 8 | 16 } else { 0 } | if can(libc::X_OK) { 2 | 32 } else { 0 }
                 };
-                drop(t);
                 self.after(o, id, who);
                 o.u32(may & asked);
                 Ok(())
@@ -271,7 +274,8 @@ impl Share {
                     Ok((k, k == d.len()))
                 })?;
                 let (got, end) = match p { Place::Memory(r) => r, Place::Disk(p) => {
-                    let f = file(&there(p).0, false)?;
+                    let (p, rights) = self.tree().there(p);
+                    let f = file(&p, false, rights != LENT)?;
                     let mut got = 0;
                     while got < n { match f.read_at(&mut b[got..], at + got as u64) { Ok(0) => break, Ok(k) => got += k, Err(e) if e.kind() == io::ErrorKind::Interrupted => {} Err(e) => return Err(code(e)) } }
                     (got, at + got as u64 >= f.metadata().map_err(code)?.len())
@@ -293,7 +297,7 @@ impl Share {
                     l.time = now();
                     Ok(())
                 })?;
-                if let Place::Disk(p) = p { file(&p, true)?.write_all_at(d, at).map_err(code)?; }
+                if let Place::Disk(p) = p { file(&p, true, true)?.write_all_at(d, at).map_err(code)?; }
                 self.changed(o, id, was, who);
                 o.u32(d.len() as u32);
                 o.u32(2); // done, nothing to confirm later
@@ -357,7 +361,7 @@ impl Share {
                 if is_litter(&name) || t.litter(id).is_some() { return Err(NOTSUPP); }
                 let (p, _) = t.real(folder, &name)?;
                 let from = t.path(id)?;
-                if files::elsewhere(&from).is_some() { return Err(XDEV); }
+                if t.there(from.clone()).1 == LENT { return Err(XDEV); }
                 fs::hard_link(from, p).map_err(code)?;
                 drop(t);
                 self.after(o, id, who);
@@ -410,7 +414,7 @@ impl Share {
             l.time = now();
             Ok(())
         })?;
-        if let Place::Disk(p) = p { if files::elsewhere(&p).is_some() { return Err(ACCES); } apply(&p, s) } else { Ok(()) }
+        if let Place::Disk(p) = p { if self.tree().there(p.clone()).1 == LENT { return Err(ACCES); } apply(&p, s) } else { Ok(()) }
     }
     /// Something done at once with a file kept in memory, or where the file is on the disk. Holds the lock only meanwhile.
     fn place<T>(&self, id: u64, f: impl FnOnce(&mut Litter, usize) -> Result<T, Code>) -> Result<Place<T>, Code> {
@@ -462,7 +466,7 @@ impl Share {
             return Ok(());
         }
         let ((p, from), (q, to)) = (t.real(old.0, &old.1)?, t.real(new.0, &new.1)?);
-        if a != b && files::elsewhere(&p).is_some() { return Err(XDEV); } // the Mac copies it then
+        if a != b && t.there(p.clone()).1 == LENT { return Err(XDEV); } // the Mac copies it then
         fs::rename(&p, &q).map_err(code)?;
         t.litter.remove(&(b, to.clone()));
         if (a, &from) != (b, &to) { t.renamed((a, from), (b, to)); }
@@ -485,14 +489,14 @@ impl Share {
         drop(t);
         self.after(o, folder, who);
         o.u64(reading);
-        let mut at = from as usize;
+        let (mut at, passage) = (from as usize, dir.parent().is_some_and(|d| d.ends_with(files::PASSING)));
         while at < names.len() {
             let (name, before) = (&names[at], o.0.len());
             let mut t = self.tree();
             let id = match name.to_str() { Some(".") => folder, Some("..") => t.nodes.get(&folder).map_or(ROOT, |n| n.0), _ => t.id(folder, name) };
+            let (p, rights) = if passage { t.there(dir.join(name)) } else { (dir.join(name), 0o7777) };
             drop(t);
             at += 1;
-            let (p, rights) = there(dir.join(name));
             let Ok(m) = fs::symlink_metadata(p) else { continue }; // gone meanwhile
             o.u32(1);
             o.u64(m.ino() ^ m.dev().rotate_left(40));
@@ -547,7 +551,25 @@ impl Share {
         Some(o.0)
     }
 
+    /// Is it about something in the passage of files.rs? All those that are begin with a handle.
+    fn passes(&self, m: &[u8]) -> Option<bool> {
+        let mut i = In(m.get(24..)?);
+        for _ in 0..2 { i.u32().ok()?; i.bytes().ok()?; }
+        let (id, t) = (i.handle().ok()?, self.tree());
+        Some(t.path(id).ok()?.strip_prefix(&t.root).ok()?.starts_with(files::PASSING))
+    }
+    /// The one thread that waits for the disks of what is lent.
+    fn wait_for_lent(&self) {
+        loop {
+            let c = { let mut q = lent_calls(); loop { match q.front() { Some(c) => break c.clone(), None => q = CALLS.1.wait(q).unwrap() } } };
+            let a = self.answer(&c.asks);
+            let mut q = lent_calls();
+            if q.front().is_some_and(|f| Arc::ptr_eq(f, &c)) { q.pop_front(); drop(q); if let Some(a) = a { let _ = say(&c.to, &a); } }
+        }
+    }
+
     fn talk(&self, mut s: UnixStream) -> io::Result<()> {
+        let to = Arc::new(Mutex::new(s.try_clone()?));
         loop {
             let mut m = vec![];
             loop { // a message may come in several pieces
@@ -561,19 +583,37 @@ impl Share {
                 s.read_exact(&mut m[at..])?;
                 if last { break; }
             }
-            if let Some(a) = self.answer(&m) {
-                let mut out = Vec::with_capacity(a.len() + 4);
-                out.extend((a.len() as u32 | 1 << 31).to_be_bytes());
-                out.extend(a);
-                s.write_all(&out)?;
-            }
+            if self.passes(&m) == Some(true) {
+                let (c, mut q) = (Arc::new(Call { to: to.clone(), asks: m, since: Instant::now() }), lent_calls());
+                if q.len() < WAITING { q.push_back(c); CALLS.1.notify_all(); } else { drop(q); refuse(&c); }
+            } else if let Some(a) = self.answer(&m) { say(&to, &a)?; }
         }
     }
 }
 
+/// A call about something that is lent. Its disk may be slow, asleep or gone for good, and macOS takes the whole folder away when one question stays
+/// open: these wait in a line of their own, and get an error after `PATIENCE`, or at once when the line is full.
+struct Call { to: Arc<Mutex<UnixStream>>, asks: Vec<u8>, since: Instant }
+static CALLS: (Mutex<VecDeque<Arc<Call>>>, Condvar) = (Mutex::new(VecDeque::new()), Condvar::new());
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 8000 });
+const WAITING: usize = 4096;
+fn lent_calls() -> MutexGuard<'static, VecDeque<Arc<Call>>> { CALLS.0.lock().unwrap_or_else(|e| e.into_inner()) }
+/// In the words of RPC: the system failed.
+fn refuse(c: &Call) { let _ = say(&c.to, &[&c.asks[..4], &[0, 0, 0, 1], &[0; 15], &[5]].concat()); }
+fn say(to: &Mutex<UnixStream>, a: &[u8]) -> io::Result<()> {
+    to.lock().unwrap_or_else(|e| e.into_inner()).write_all(&[&(a.len() as u32 | 1 << 31).to_be_bytes(), a].concat())
+}
+fn lose_patience() {
+    loop {
+        let mut q = lent_calls();
+        while let Some(left) = q.front().map_or(Some(Duration::from_secs(3600)), |c| PATIENCE.checked_sub(c.since.elapsed())) { q = CALLS.1.wait_timeout(q, left).unwrap().0; }
+        let c = q.pop_front();
+        drop(q);
+        if let Some(c) = c { refuse(&c); }
+    }
+}
+
 enum Place<T> { Memory(T), Disk(PathBuf) }
-/// Where a file is read, and the rights it may show. One that files.rs lends from elsewhere is only read: to all the rest it is a link that leads nowhere.
-fn there(p: PathBuf) -> (PathBuf, u32) { files::elsewhere(&p).map_or((p, 0o7777), |q| (q, LENT)) }
 const LENT: u32 = 0o444;
 enum Tail { None, After(u64), Changed(u64), Two(u64, u64), Linked(u64, u64) }
 
@@ -585,11 +625,11 @@ fn fattr(o: &mut Out, kind: u32, mode: u32, links: u32, who: (u32, u32), size: u
 }
 
 /// Never waits: a pipe or a device is not read. Whoever makes a read-only file still fills it, one call after the other:
-/// the Mac has checked the permission when it opened the file.
-fn file(p: &Path, write: bool) -> Result<fs::File, Code> {
+/// the Mac has checked the permission when it opened the file. Not `ours`: the rights are left alone.
+fn file(p: &Path, write: bool, ours: bool) -> Result<fs::File, Code> {
     let open = || fs::OpenOptions::new().read(!write).write(write).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(p);
     let f = match open() {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+        Err(e) if ours && e.kind() == io::ErrorKind::PermissionDenied => {
             let m = fs::symlink_metadata(p).map_err(code)?;
             if !m.is_file() || m.uid() != unsafe { libc::getuid() } { return Err(ACCES); }
             fs::set_permissions(p, fs::Permissions::from_mode(m.mode() & 0o7777 | 0o600)).map_err(code)?;
@@ -607,46 +647,141 @@ fn file(p: &Path, write: bool) -> Result<fs::File, Code> {
 mod lent {
     use super::*;
 
-    /// A large file from another disk, opened on the Mac: not copied, read where it is, and nothing the Mac does changes it.
+    static ONE: Mutex<()> = Mutex::new(()); // $HOME and the line of calls are for the whole process
+
+    /// A home folder that is reached through a link, a large file from another disk that is lent, and the handles of both the file and its folder.
+    struct Here { all: PathBuf, home: PathBuf, film: PathBuf, data: Vec<u8>, told: String, share: &'static Share, folder: u64, id: u64, _one: MutexGuard<'static, ()> }
+    impl Here {
+        fn new(name: &str) -> Here {
+            let one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+            let all = PathBuf::from(format!("/var/tmp/tl-{name}-{}", std::process::id())); // not /tmp: copied
+            let _ = fs::remove_dir_all(&all);
+            let (home, film) = (all.join("home"), all.join("été.mkv"));
+            fs::create_dir_all(&home).unwrap();
+            symlink(&home, all.join("link")).unwrap();
+            let data: Vec<u8> = (0..17u32 << 18).flat_map(u32::to_le_bytes).collect();
+            fs::write(&film, &data).unwrap();
+            unsafe { std::env::set_var("HOME", all.join("link")) };
+            let told = files::lent(&film).unwrap();
+            let tree = Tree { root: home.clone(), nodes: HashMap::new(), ids: HashMap::new(), litter: HashMap::new(), last: ROOT, lists: VecDeque::new() };
+            let share: &'static Share = Box::leak(Box::new(Share { tree: Mutex::new(tree), boot: 0, owner: Mutex::new((501, 20)) }));
+            let folder = walk(share, told.rsplit_once('/').unwrap().0);
+            let id = walk(share, &told);
+            Here { all, home, film, data, told, share, folder, id, _one: one }
+        }
+        fn call(&self, n: u32, id: u64, more: impl Fn(&mut Out)) -> (u32, Vec<u8>) { let r = self.share.nfs(n, &mut In(&about(id, more)), (501, 20)).unwrap(); (number(&r), r) }
+        fn read(&self, id: u64) -> (u32, Vec<u8>) { self.call(6, id, |o| { o.u64(16 << 20); o.u32(4096); }) }
+    }
+    impl Drop for Here { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.all); } }
+    fn walk(s: &Share, p: &str) -> u64 { p.split('/').fold(ROOT, |at, n| s.look(at, OsStr::new(n)).unwrap()) }
+    fn about(id: u64, more: impl Fn(&mut Out)) -> Vec<u8> { let mut o = Out::default(); o.bytes(&id.to_be_bytes()); more(&mut o); o.0 }
+    fn number(b: &[u8]) -> u32 { u32::from_be_bytes(b[..4].try_into().unwrap()) }
+
+    /// Not copied, read where it is, and nothing the Mac does changes it.
     #[test]
     fn read_where_it_is() {
-        let all = PathBuf::from(format!("/var/tmp/tl-lent-{}", std::process::id())); // not /tmp: copied
-        let (home, film) = (all.join("home"), all.join("été.mkv"));
-        fs::create_dir_all(&home).unwrap();
-        let data: Vec<u8> = (0..17u32 << 18).flat_map(u32::to_le_bytes).collect();
-        fs::write(&film, &data).unwrap();
-        unsafe { std::env::set_var("HOME", &home) };
-        let told = files::lent(&film).unwrap();
-        assert!(fs::symlink_metadata(home.join(&told)).unwrap().is_symlink());
-        assert_eq!(files::real(&told.nfd().collect::<String>()), film);
+        let h = Here::new("lent");
+        let name = OsStr::new("été.mkv");
+        assert!(fs::symlink_metadata(h.home.join(&h.told)).unwrap().is_symlink());
+        assert_eq!(files::real(&h.told.nfd().collect::<String>()), h.film);
 
-        let tree = Tree { root: home.clone(), nodes: HashMap::new(), ids: HashMap::new(), litter: HashMap::new(), last: ROOT, lists: VecDeque::new() };
-        let share = Share { tree: Mutex::new(tree), boot: 0, owner: Mutex::new((501, 20)) };
-        let (up, name) = told.rsplit_once('/').unwrap();
-        let folder = up.split('/').fold(ROOT, |at, n| share.look(at, OsStr::new(n)).unwrap());
-        let id = share.look(folder, OsStr::new(name)).unwrap();
-        let call = |n, more: &dyn Fn(&mut Out)| { let mut o = Out::default(); o.bytes(&id.to_be_bytes()); more(&mut o); let r = share.nfs(n, &mut In(&o.0), (501, 20)).unwrap(); (u32::from_be_bytes(r[..4].try_into().unwrap()), r) };
-        let number = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
-
-        let (e, r) = call(1, &|_| {}); // GETATTR: a file, for reading, of that size
-        assert_eq!((e, number(&r[4..]), number(&r[8..]), number(&r[28..]) as usize), (0, 1, 0o444, data.len()));
-        let (e, r) = call(4, &|o| o.u32(63)); // ACCESS
+        let (e, r) = h.call(1, h.id, |_| {}); // GETATTR: a file, for reading, of that size
+        assert_eq!((e, number(&r[4..]), number(&r[8..]), number(&r[28..]) as usize), (0, 1, 0o444, h.data.len()));
+        let (e, r) = h.call(4, h.id, |o| o.u32(63)); // ACCESS
         assert_eq!((e, number(&r[r.len() - 4..])), (0, 1));
-        let (e, r) = call(6, &|o| { o.u64(16 << 20); o.u32(4096); }); // READ
-        assert!(e == 0 && r[r.len() - 4096..] == data[16 << 20..][..4096]);
+        let (e, r) = h.read(h.id);
+        assert!(e == 0 && r[r.len() - 4096..] == h.data[16 << 20..][..4096]);
         let mut list = Out::default();
-        share.list(&mut list, folder, 0, 0, MOST, true, (501, 20)).unwrap();
+        h.share.list(&mut list, h.folder, 0, 0, MOST, true, (501, 20)).unwrap();
         assert!(list.0.windows(8).any(|w| w == [0, 0, 0, 1, 0, 0, 1, 0o44])); // READDIRPLUS says the same: a file, 0444
 
-        assert_ne!(call(7, &|o| { o.u64(0); o.u32(4); o.u32(2); o.bytes(b"oups"); }).0, 0); // WRITE
-        assert_eq!(share.set(id, &Set { size: Some(0), ..Default::default() }), Err(ACCES));
-        assert_eq!(share.set(id, &Set { mode: Some(0o600), ..Default::default() }), Err(ACCES));
-        assert_eq!(share.rename(folder, name.into(), ROOT, name.into()), Err(XDEV));
-        assert_eq!(call(15, &|o| { o.bytes(&ROOT.to_be_bytes()); o.bytes(b"dur"); }).0, XDEV); // LINK
-        let (e, _) = { let mut o = Out::default(); o.bytes(&folder.to_be_bytes()); o.bytes(b"autre"); (0..6).for_each(|_| o.u32(0)); o.bytes(b"tuxlight:/etc/passwd"); let r = share.nfs(10, &mut In(&o.0), (501, 20)).unwrap(); (number(&r), r) };
-        assert!(e == ACCES && fs::symlink_metadata(home.join(up).join("autre")).is_err()); // SYMLINK: only the PC lends
-        assert!(fs::read(&film).unwrap() == data && fs::metadata(&film).unwrap().mode() & 0o777 != 0o444);
-        fs::remove_dir_all(all).unwrap();
+        assert_ne!(h.call(7, h.id, |o| { o.u64(0); o.u32(4); o.u32(2); o.bytes(b"oups"); }).0, 0); // WRITE
+        assert_eq!(h.share.set(h.id, &Set { size: Some(0), ..Default::default() }), Err(ACCES));
+        assert_eq!(h.share.set(h.id, &Set { mode: Some(0o600), ..Default::default() }), Err(ACCES));
+        assert_eq!(h.share.rename(h.folder, name.into(), ROOT, name.into()), Err(XDEV));
+        assert_eq!(h.call(15, h.id, |o| { o.bytes(&ROOT.to_be_bytes()); o.bytes(b"dur"); }).0, XDEV); // LINK
+        assert_eq!(h.call(10, h.folder, |o| { o.bytes(b"autre"); (0..6).for_each(|_| o.u32(0)); o.bytes(b"tuxlight:/etc/passwd"); }).0, ACCES); // SYMLINK: only the PC lends
+        assert!(fs::read(&h.film).unwrap() == h.data && fs::metadata(&h.film).unwrap().mode() & 0o777 != 0o444);
+
+        // Its rights are taken away meanwhile: then it is not read, and they are not touched.
+        fs::set_permissions(&h.film, fs::Permissions::from_mode(0)).unwrap();
+        let was = fs::metadata(&h.film).unwrap();
+        assert_eq!(h.read(h.id).0, ACCES);
+        let is = fs::metadata(&h.film).unwrap();
+        assert_eq!((is.mode(), is.ctime(), is.ctime_nsec()), (was.mode(), was.ctime(), was.ctime_nsec()));
+    }
+
+    /// The same link anywhere else, out of an archive for instance, or one that does not say a whole path, is a link that leads nowhere.
+    #[test]
+    fn only_from_the_passage() {
+        let h = Here::new("links");
+        let real = h.told.rsplit_once('/').unwrap().0;
+        fs::write(h.home.join("secret"), &h.data).unwrap();
+        fs::create_dir_all(h.home.join("Downloads").join(real)).unwrap();
+        for (folder, to) in [(format!("Downloads/{real}"), h.film.to_str().unwrap()), ("Downloads".into(), h.film.to_str().unwrap()), (real.into(), "secret"), (real.into(), "../../../../secret")] {
+            symlink(format!("tuxlight:{to}"), h.home.join(&folder).join("l")).unwrap();
+            let id = walk(h.share, &format!("{folder}/l"));
+            assert_eq!((number(&h.call(1, id, |_| {}).1[4..]), h.read(id).0 == 0), (5, false), "{folder}/l -> {to}");
+            fs::remove_file(h.home.join(&folder).join("l")).unwrap();
+        }
+    }
+
+    /// While a disk is silent, what is lent waits in its own line and is refused in the end; the home folder answers all along.
+    #[test]
+    fn a_silent_disk_stops_nothing_else() {
+        let h = Here::new("silent");
+        let (mac, pc) = UnixStream::pair().unwrap();
+        mac.set_read_timeout(Some(Duration::from_secs(9))).unwrap();
+        mac.set_write_timeout(Some(Duration::from_secs(9))).unwrap();
+        let share = h.share;
+        thread::spawn(move || share.talk(pc));
+        let asks = |id: u32, call: u32, more: Vec<u8>| { let mut o = Out::default(); for v in [id, 0, 2, 100003, 3, call, 0, 0, 0, 0] { o.u32(v); } o.0.extend(more); o.0 };
+        let read = |id| asks(id, 6, about(h.id, |o| { o.u64(0); o.u32(4096); }));
+        let send = |m: &[u8]| (&mac).write_all(&[&(m.len() as u32 | 1 << 31).to_be_bytes(), m].concat()).unwrap();
+        let get = || { let mut n = [0; 4]; (&mac).read_exact(&mut n).unwrap(); let mut b = vec![0; (number(&n) & 0x7fff_ffff) as usize]; (&mac).read_exact(&mut b).unwrap(); (number(&b), number(&b[20..]), b.len()) };
+        // Nobody waits for the disk yet: as if it never said anything.
+        for id in 1..=WAITING as u32 + 1 { send(&read(id)); }
+        send(&asks(1000, 1, about(ROOT, |_| {})));
+        assert_eq!(get(), (WAITING as u32 + 1, 5, 24)); // the line is full: an error at once
+        assert_eq!(get().0, 1000);
+        thread::spawn(lose_patience);
+        for id in 1..=WAITING as u32 { assert_eq!(get(), (id, 5, 24)); }
+        // It speaks again.
+        thread::spawn(|| share.wait_for_lent());
+        send(&read(2000));
+        assert_eq!(get(), (2000, 0, 24 + 4 + 88 + 12 + 4096));
+        // An answer that comes after the refusal is not sent: nobody has asked for it any more.
+        let disk = share.tree();
+        let (other, far) = UnixStream::pair().unwrap();
+        lent_calls().push_back(Arc::new(Call { to: Arc::new(Mutex::new(far)), asks: read(3000), since: Instant::now() }));
+        CALLS.1.notify_all();
+        let mut b = [0; 28];
+        (&other).read_exact(&mut b).unwrap();
+        assert_eq!((number(&b[4..]), number(&b[24..])), (3000, 5));
+        drop(disk);
+        send(&read(3001));
+        assert_eq!(get().0, 3001);
+        other.set_nonblocking(true).unwrap();
+        assert!((&other).read(&mut b).map_or_else(|e| e.kind() == io::ErrorKind::WouldBlock, |n| n == 0));
+    }
+
+    /// The tree is free while the disk is asked. Instead of a slow disk, a path that takes long to walk: 39 links, each of them through a thousand folders.
+    #[test]
+    fn nobody_waits_for_access() {
+        let h = Here::new("access");
+        fs::create_dir(h.all.join("d")).unwrap();
+        let link = |n: usize, to: &str| symlink("d/../".repeat(800) + to, h.all.join(format!("l{n}"))).unwrap();
+        link(0, ".");
+        (1..39).for_each(|n| link(n, &format!("l{}", n - 1)));
+        let folder = h.home.join(&h.told).parent().unwrap().to_path_buf();
+        symlink(format!("tuxlight:{}/l38/été.mkv", h.all.display()), folder.join("lent")).unwrap();
+        let id = h.share.look(h.folder, OsStr::new("lent")).unwrap();
+        let (mut free, mut held) = (0, 0);
+        thread::scope(|s| {
+            let t = s.spawn(|| for _ in 0..40 { assert_eq!(h.call(4, id, |o| o.u32(63)).0, 0); });
+            while !t.is_finished() { if h.share.tree.try_lock().is_ok() { free += 1 } else { held += 1 } thread::sleep(Duration::from_micros(50)); }
+        });
+        assert!(free > 9 * held, "free {free} times, held {held} times");
     }
 }
 
@@ -659,6 +794,8 @@ pub fn serve(socket: &str, folder: Option<&str>) -> io::Result<()> {
     fs::set_permissions(socket, fs::Permissions::from_mode(0o600))?;
     let tree = Tree { root, nodes: HashMap::new(), ids: HashMap::new(), litter: HashMap::new(), last: ROOT, lists: VecDeque::new() };
     let share: &'static Share = Box::leak(Box::new(Share { tree: Mutex::new(tree), boot: crate::proto::now_us(), owner: Mutex::new((501, 20)) }));
+    thread::spawn(|| share.wait_for_lent());
+    thread::spawn(lose_patience);
     thread::spawn(move || for s in l.incoming().flatten() {
         thread::spawn(move || if let Err(e) = share.talk(s) && e.kind() != io::ErrorKind::UnexpectedEof { log!("files: {e}") });
     });

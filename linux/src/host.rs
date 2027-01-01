@@ -361,9 +361,10 @@ impl Host {
         let uris = files::list(files::landing(&d.names).iter().map(PathBuf::as_path)) + &files::list(d.paths.iter().map(|p| files::real(p)).collect::<Vec<_>>().iter().map(PathBuf::as_path)) + &d.uris.iter().map(|u| format!("{u}\r\n")).collect::<String>();
         let display = call(&self.bus, SHELL.0, SHELL.1, "org.freedesktop.DBus.Properties", "Get", &(SHELL.2, "Display")).and_then(|m| m.body().deserialize::<OwnedValue>().ok()).and_then(|v| String::try_from(v).ok()).unwrap_or("wayland-0".into());
         let (lands, (tx, mut rx)) = (d.lands, mpsc::channel());
-        // What was only sent to be put in a folder does not stay in ours as well.
+        // What was only sent to be put in a folder does not stay in ours as well. The original of a file that is only lent stays where it is.
+        let moves = d.moves && !d.paths.iter().any(|p| !p.starts_with('/') && !files::real(p).starts_with(crate::apps::home()));
         let folder = self.tables().windows.iter().any(|w| w.id == win && ["nautilus", "nemo", "thunar", "dolphin", "pcmanfm"].iter().any(|n| w.app.to_lowercase().contains(n)));
-        let how = if folder && d.moves && (lands || !d.names.is_empty()) { Way::Move } else if d.moves { Way::Either } else { Way::Copy };
+        let how = if folder && moves && (lands || !d.names.is_empty()) { Way::Move } else if moves { Way::Either } else { Way::Copy };
         // Where the pointer of the PC is, and stays until the drag has started: the mouse of the Mac goes on meanwhile.
         let here = || { let p = self.place.lock().unwrap(); p.0.upgrade().map(|s| (s.path.to_string(), p.1, p.2)) };
         let mut from = here();
