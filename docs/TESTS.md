@@ -9,6 +9,7 @@ They run on the PC in a throwaway GNOME (`tests/run-headless.sh`) with its own b
     tests/pc.sh 'tests/run-headless.sh python3 tests/test_host.py'      # one of them
     tests/pc.sh 'tests/run-headless.sh python3 tests/test_speed.py'     # delays, step by step; also test_edge, test_path
     tests/pc.sh 'tests/crashes.sh 5 6'                  # three Macs leaving brutally at once: GNOME has to stand
+    tests/again.sh                                      # on the Mac alone, without a sound: it is heard again at once after the output stopped
 
 With the Mac app, against a session that lasts:
 
