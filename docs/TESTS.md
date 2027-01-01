@@ -5,6 +5,7 @@ They run on the PC in a throwaway GNOME (`tests/run-headless.sh`) with its own b
 `tests/sync.sh` first copies the sources to `~/src/tuxlight` on the PC and builds both sides. The name of the PC comes from the file `host`, written by `install.sh`. `tests/pc.sh '…'` runs a command on the PC.
 
     (cd net; cargo test --release -- --nocapture)       # the transport, and what a hand would feel on eleven invented networks
+    tests/pause.sh                                      # on the Mac alone, without a sound: how late the sound is after a pause of the program
     tests/pc.sh 'tests/all.sh'                          # every suite of the PC, two at a time
     tests/pc.sh 'tests/run-headless.sh python3 tests/test_host.py'      # one of them
     tests/pc.sh 'tests/run-headless.sh python3 tests/test_speed.py'     # delays, step by step; also test_edge, test_path
