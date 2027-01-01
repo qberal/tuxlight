@@ -45,6 +45,7 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - A capture is never larger than the screen of the PC, shadow included. For a large window, `Resize` maximizes it (no shadow) in a work area reduced to the wanted size. Two large windows of different sizes therefore share that area.
 - Mutter sometimes films a window just before its new content, then nothing more: `_refilm` asks for another picture after each change of size.
 - Mutter closes a stream when its PipeWire reader disconnects: one reader per stream, from beginning to end.
+- When PipeWire is restarted, the host's connection to it is dead for good, but new streams still look ready and never give a picture: the host leaves, and the Mac starts another.
 - `allows_resize()` says no for a maximized window: use `resizeable`.
 - The minimize animation leaves the picture of the window where the icon is: `Preview` puts it back before the photo.
 - A window actor does not emit `damaged` when a subsurface moves or goes, when GNOME dims it behind its modal dialog, nor during an animation: `Preview` also compares the actors (`shapeOf`) before it says that nothing is new.
