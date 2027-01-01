@@ -93,7 +93,7 @@ impl Slow {
         // does not tell how long our bytes take next to somebody else's.
         let enough = self.got >= least || now - self.gave < 3 * SECOND && queue.is_some_and(|(all, way, _)| self.away > least * (way + all) * 1500. + 4096.);
         // Alone, its socket is soon no longer full: another copy fills it.
-        if blind && queue.is_some() && (now - self.gave) as f64 > 3e6 + 2. * (self.away + (self.sent - self.known) as f64) / self.speed.max(self.knew) { self.until = now + 60 * SECOND; }
+        if now - self.told > SECOND / 2 && queue.is_some() && (now - self.gave) as f64 > 3e6 + 2. * (self.away + (self.sent - self.known) as f64) / self.speed.max(self.knew) { self.until = now + 60 * SECOND; }
         if self.left <= 0. && (blind || enough || (now - self.last) as f64 * least < n as f64) {
             if now - self.last < SECOND * if queue.is_none() || self.speed == 0. { 2 } else { 20 } { return 0; }
             // Nobody can tell any more, the connection is dead, or what is on its way is another copy's.
