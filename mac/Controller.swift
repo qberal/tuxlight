@@ -303,6 +303,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
             guard let o = try? JSONDecoder().decode(HelperMessage.self, from: d) else { trace("bad helper message \(String(decoding: d.prefix(200), as: UTF8.self))"); return }
             if dumpDir != nil { trace("helper \(String(decoding: d.prefix(1500), as: UTF8.self))") }
             DispatchQueue.main.async { [self] in helper(o) }
+        case "i": if isMain { clipboard.expect(d) }
         case "L": DispatchQueue.main.async { (m as? Mirror)?.mask(d) }
         case "C": DispatchQueue.main.async { m?.setCursor(d) }
         case "c": let n = String(decoding: d, as: UTF8.self); DispatchQueue.main.async { m?.setCursor(name: n) }

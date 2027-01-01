@@ -15,6 +15,7 @@ class Host:
         threading.Thread(target=s.read, daemon=True).start()
     def read(s):
         f = s.p.stdout
+        s.coming = []
         while len(h := f.read(9)) == 9:
             n, t, sid = struct.unpack("<IcI", h); d = f.read(n)
             if t == b"H": s.hello = json.loads(d)
@@ -23,6 +24,7 @@ class Host:
             elif t == b"J": s.said.append((time.monotonic(), json.loads(d)))
             elif t == b"s": s.sound.append(d)
             elif t == b"T": s.copied.append(pieces(d))
+            elif t == b"i": s.coming.append((len(s.copied), d))
             elif t == b"L": s.masks[sid] = d
             elif t == b"D": s.scales.append(struct.unpack("<f", d)[0])
             elif t == b"E": s.ended.add(sid)

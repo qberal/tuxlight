@@ -2,7 +2,8 @@
 //!   through SSH, frames on stdin and stdout: u32 payload length, u8 kind, u32 stream id, payload (little endian)
 //!   then over UDP (../../net), as soon as the Mac could reach the port that Y tells: same messages, without the length
 //!
-//! Both ways:   y the last thing said through SSH: the rest comes over UDP. Until the other end has read it, what UDP brings waits
+//! Both ways:   i a large copy is on its way (see clipboard.rs)
+//!              y the last thing said through SSH: the rest comes over UDP. Until the other end has read it, what UDP brings waits
 //! To the Mac:   Y {port, keys, addresses} for UDP
 //! From the Mac: z it leaves for good (SSH that breaks says nothing: over UDP the session goes on)
 //! To the Mac:   H hello (JSON)          W windows (JSON)        J menus, dialogs, icons... (JSON, see reader.rs)
@@ -88,8 +89,8 @@ fn over(w: &Wire, kind: u8, sid: u32, parts: &[&[u8]]) {
     match kind {
         b'V' => w.show(sid, parts[0][0] & 1 != 0, parts),
         b's' => w.play(kind, sid, &parts.concat()),
-        // A picture that was copied does not hold back the keyboard. Always the last copy that wins: a short one after a long one waits for it.
-        b'T' => w.with(|c| if n > 4096 || c.later_pending() { c.say_later(kind, sid, parts) } else { c.say(kind, sid, parts) }),
+        // A picture that was copied does not hold back the keyboard. Always the last copy that wins: a short one after a long one waits for it, unless they have numbers.
+        b'T' => w.with(|c| if crate::clipboard::aside(n, c.later_pending()) { c.say_later(kind, sid, parts) } else { c.say(kind, sid, parts) }),
         _ => w.say(kind, sid, parts),
     }
 }

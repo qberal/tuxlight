@@ -52,6 +52,8 @@ SSH makes the connection and gives each end an address and two new keys (AES-256
 - Virtual screen: ask for a fixed refresh rate. Out of a range, GNOME takes 60.
 - An `Arc<Stream>` kept somewhere keeps its virtual screen: `Host::place` is a `Weak`.
 - `DisableClipboard` has no way back ("Already enabled" afterwards): keep the clipboard of the session and ignore what goes by when it is off.
+- A large copy is slower than the keys and than a small copy made after it: it is announced (`i`) ahead of its data (`T`), and each side numbers its copies, so that an old one does not replace a newer one. A packet lost can make the data come first. Who pastes before it is there gets what was there before.
+- `SelectionWriteDone(false)` does nothing without `SelectionWrite` before it: the program that pastes stands still for 15 s.
 - GNOME reads the code of an extension file only once: `load` copies each version into a new folder (`~/.local/share/tuxlight`).
 - DING (the desktop icons of Ubuntu) replaces `global.get_window_actors` to hide its window.
 - Locked PC: GNOME stops every capture. The host waits, the Mac opens the windows again afterwards.
