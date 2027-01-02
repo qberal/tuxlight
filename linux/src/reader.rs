@@ -2,7 +2,7 @@
 //! Everything goes through the accessibility bus (AT-SPI), many calls at once: a menu is read in a few round trips
 //! instead of hundreds. Apps that say nothing simply keep their mirrored picture.
 
-use crate::{SHELL, apps, log, proto::send};
+use crate::{SHELL, apps, burger, log, proto::send};
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures_util::{StreamExt, future::join_all};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -60,7 +60,7 @@ impl Tree {
 }
 
 #[derive(Deserialize, Clone)]
-struct Window { id: u64, #[serde(rename = "appId")] app: String, #[serde(default)] title: String, #[serde(default)] pid: i32, #[serde(default)] popup: bool, #[serde(default)] parent: u64, #[serde(default)] kind: String }
+struct Window { id: u64, #[serde(rename = "appId")] app: String, #[serde(default)] title: String, #[serde(default)] pid: i32, #[serde(default)] popup: bool, #[serde(default)] parent: u64, #[serde(default)] kind: String, #[serde(default)] gtk: Option<burger::Gtk> }
 
 #[derive(Default)]
 struct State {
@@ -76,6 +76,8 @@ struct State {
     fresh: Vec<Ref>, // children just added in GTK 4 windows
     unheard: HashSet<(i32, String)>, // dialogs (process, title) that never came on the accessibility bus
     only: Option<String>, // the one program this Mac app shows
+    gtk: HashMap<u64, (i32, burger::Gtk)>, // windows of GTK programs -> process, where they offer their actions
+    burgers: HashMap<i32, Option<Rc<burger::Menus>>>, // process -> its main menu
     wanted: VecDeque<u64>, // windows whose preview is still to be made; the first one is being made
 }
 
@@ -154,6 +156,13 @@ impl Reader {
     async fn role(&self, r: &Ref) -> u32 { self.ask(r, ACC, "GetRole").await.unwrap_or(0) }
     async fn parent(&self, r: &Ref) -> Option<Ref> { reference(&self.prop(r, ACC, "Parent").await?) }
 
+    /// The text of what this object says it is labelled by.
+    async fn label(&self, r: &Ref) -> Option<String> {
+        const LABELLED_BY: u32 = 2;
+        let by = self.ask::<Vec<(u32, Vec<Ref>)>>(r, ACC, "GetRelationSet").await?.into_iter().find(|r| r.0 == LABELLED_BY)?.1.into_iter().next()?;
+        Some(self.ask_for::<String>(700, &by, "org.a11y.atspi.Text", "GetText", &(0i32, -1i32)).await?.trim().to_string())
+    }
+
     async fn pid(&self, name: &str) -> i32 {
         if let Some(p) = self.st.borrow().pids.get(name) { return *p; }
         let bus = ("org.freedesktop.DBus".to_string(), OwnedObjectPath::try_from("/org/freedesktop/DBus").unwrap());
@@ -196,12 +205,16 @@ impl Reader {
         // Never "GetActions": Firefox quits on it. It keeps its answers in one place, and that question makes it give three at a time.
         let told = join_all(keep.iter().map(|n| { let r = &t[*n].at; async move { tokio::join!(self.name(r), self.ask_for::<((i32, i32, i32, i32),)>(700, r, "org.a11y.atspi.Component", "GetExtents", &(1u32,)), self.ask_for::<String>(700, r, ACTION, "GetKeyBinding", &(0i32,))) } })).await;
         for (n, (name, rect, keys)) in keep.into_iter().zip(told) { (t[n].name, t[n].rect, t[n].keys) = (name, rect.map(|r| r.0), keys); }
+        // GTK 4 leaves the name of a menu entry empty: another object, out of the tree, holds its text.
+        let mute: Vec<usize> = (1..t.len()).filter(|n| { let n = &t[*n]; role::ITEMS.contains(&n.role) && n.name.is_empty() && n.at.1.contains("/a11y/") && !n.at.1.starts_with("/org/a11y/") }).collect();
+        let told = join_all(mute.iter().map(|n| self.label(&t[*n].at))).await;
+        for (n, text) in mute.into_iter().zip(told) { t[n].name = text.unwrap_or_default(); }
         Tree(t)
     }
 
     // ------------------------------------------------------------ menus
 
-    /// Flat list of items in reading order. text null: the app does not say it, the Mac reads it in the picture.
+    /// Flat list of items in reading order. text null: the app does not say it, the Mac shows the picture of the menu.
     fn describe(&self, t: &Tree) -> Vec<Json> {
         let mut out: Vec<Json> = vec![];
         let mut todo = vec![0];
@@ -435,6 +448,10 @@ impl Reader {
         let by: HashMap<u64, &Window> = all.iter().map(|w| (w.id, w)).collect();
         let mut s = self.st.borrow_mut();
         let mut ids = HashSet::new();
+        s.gtk = all.iter().filter_map(|w| Some((w.id, (w.pid, w.gtk.clone().filter(|_| w.pid > 0)?)))).collect();
+        // Numbers of processes are used again.
+        let State { gtk, burgers, .. } = &mut *s;
+        burgers.retain(|p, _| gtk.values().any(|g| g.0 == *p));
         for w in &all {
             let mut top = w;
             for _ in 0..20 { match by.get(&top.parent) { Some(p) => top = p, None => break } }
@@ -470,6 +487,50 @@ impl Reader {
         self.ask_for::<bool>(3000, &r, ACTION, "DoAction", &(0i32,)).await.unwrap_or(false)
     }
 
+    // ------------------------------------------------------------ main menus
+
+    /// The main menu of the program of this window as it is now; before that, what was chosen in it.
+    async fn burger(&self, id: u64, chosen: Option<(&str, Option<&str>)>) {
+        // GNOME may learn where a new window offers its actions a little after showing it.
+        let mut at = None;
+        for _ in 0..if chosen.is_some() { 1 } else { 40 } {
+            at = self.st.borrow().gtk.get(&id).cloned();
+            if at.is_some() { break; }
+            sleep(Duration::from_millis(100)).await;
+        }
+        let Some((pid, gtk)) = at else { return };
+        let old = self.st.borrow().burgers.get(&pid).cloned();
+        let menus = match old {
+            Some(m) => m,
+            None => {
+                let m = tokio::task::spawn_blocking(move || burger::find(pid)).await.ok().flatten().map(Rc::new);
+                self.st.borrow_mut().burgers.insert(pid, m.clone());
+                m
+            }
+        };
+        let Some(menus) = menus else { return };
+        // A program that starts on a busy PC takes its time. No answer at all: the Mac keeps what it has.
+        let mut offered = None;
+        for _ in 0..if chosen.is_some() { 1 } else { 8 } {
+            if let (Some(a), Some(w)) = tokio::join!(self.offers(&gtk[0], &gtk[1]), self.offers(&gtk[0], &gtk[2])) { offered = Some((a, w)); break; }
+            if !self.st.borrow().gtk.contains_key(&id) { break; }
+            sleep(Duration::from_millis(300)).await;
+        }
+        let Some((app, window)) = offered else { return if chosen.is_some() { say(json!({"failed": 0})) } };
+        let Some((action, target)) = chosen else { return say(json!({"burger": id, "bar": burger::tell(&menus, &app, &window)})) };
+        let Some((name, with)) = burger::choice(action, target, &app, &window) else { return say(json!({"failed": 0})) };
+        let path = &gtk[if action.starts_with("app.") { 1 } else { 2 }];
+        let body = (name, with, HashMap::<String, Value>::new());
+        let call = self.session.call_method(Some(gtk[0].as_str()), path.as_str(), Some("org.gtk.Actions"), "Activate", &body);
+        // A program may answer only once the dialog it opens is closed: no answer is no failure.
+        if let Ok(Err(e)) = timeout(Duration::from_secs(3), call).await { log!("{action}: {e}"); say(json!({"failed": 0})); }
+    }
+    async fn offers(&self, bus: &str, path: &str) -> Option<burger::Actions> {
+        if path.is_empty() { return Some(Default::default()); }
+        let m = timeout(Duration::from_secs(3), self.session.call_method(Some(bus), path, Some("org.gtk.Actions"), "DescribeAll", &())).await;
+        m.ok()?.ok()?.body().deserialize().ok()
+    }
+
     fn command(self: &Me, o: Json) {
         let me = self.clone();
         if let Some(a) = o["only"].as_str() { let _ = ONLY.set(a.into()); me.st.borrow_mut().only = Some(a.into()); return; }
@@ -492,6 +553,8 @@ impl Reader {
             if let Some(r) = entry && self.role(&r).await == role::MENU { return; }
             let same = { let mut s = self.st.borrow_mut(); let m = s.owner.get(&menu).cloned().filter(|_| s.expanding.is_some_and(|e| e.0 == k)); if m.is_some() { s.expanding = None; } m };
             if let Some(m) = same { self.read_menu(menu, &m, Instant::now(), false, Some(k)).await; }
+        } else if has("burger") {
+            self.burger(number("burger"), o["do"].as_str().map(|a| (a, o["target"].as_str()))).await;
         } else if has("answer") {
             for v in list("values") {
                 let r = v[0].as_u64().and_then(|k| self.st.borrow().handles.get(&k).cloned());

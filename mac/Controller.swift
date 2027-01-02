@@ -20,6 +20,7 @@ struct HelperMessage: Codable {
     var qt: [Int]?
     var open: Opening?
     var found: Int?, files: [Found]?
+    var burger: UInt64?, bar: BurgerBar?
     struct Found: Codable { let path: String, dir: Bool }
 }
 
@@ -101,7 +102,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         greeted = CommandLine.arguments.contains("--background") || NSAppleEventManager.shared().currentAppleEvent?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
         // Asked to stop by an update or by the system: leave as with Quit, without files half written or a dead disk in the Finder.
         signal(SIGTERM, SIG_IGN); told = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main); told!.setEventHandler { NSApp.terminate(nil) }; told!.resume()
-        buildMenus(); if defaults.bool(forKey: "menus.read") { MenuText.warmUp() }
+        buildMenus()
         link.onMessage = { [unowned self] in receive($0, $1, $2) }
         link.onClose = { [unowned self] in disconnected() }; link.onAway = { [unowned self] in away($0) }
         // AppKit swallows key-up events while Cmd is held; a monitor still sees them.
@@ -571,6 +572,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         else if let d = o.drag { drops.told(d) }
         else if let d = o.dragged { dragging(d); if dumpDir != nil { trace("dragged \(d)") } }
         else if let n = o.note { show(n) }
+        else if let id = o.burger { if let b = o.bar { burger?.told(id, b) } }
         else if let id = o.menu { described(id, o.items ?? [], sub: o.sub) }
         else if let id = o.dialog { question(id, o.form, o.title ?? "") }
         else if let key = o.alert { inner(key, pid: o.pid ?? 0, o.form ?? [], o.title ?? "") }
@@ -594,41 +596,22 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if let c = closed, now - c.time < 1.5, lastPress.time < c.time, lastKey < c.time { return }   // opened again only to reach the chosen item
         let hold = reads && mute[w.appId, default: 0] < 2 && w.kind != "tooltip" && now - lastPress.time < 1 && lastPress.time > lastKey
         start(w, hold: hold)
-        // Nobody describes it: its picture. While its text is being read, a little longer; after that whatever happens.
-        if hold { for (s, last) in [(lastPress.right ? 0.5 : 0.3, false), (0.6, true)] { DispatchQueue.main.asyncAfter(deadline: .now() + s) { [weak self] in if let self, last || labelling != w.id, (menu ?? closed?.menu)?.popup != w.id { mirror(w.id)?.release() } } } }
+        // Nobody describes it: its picture.
+        if hold { DispatchQueue.main.asyncAfter(deadline: .now() + (lastPress.right ? 0.5 : 0.3)) { [weak self] in if let self, (menu ?? closed?.menu)?.popup != w.id { mirror(w.id)?.release() } } }
     }
     /// Apps that did not describe their last menus: show the picture at once. One description and they are trusted again.
     private var mute: [String: Int] = [:]
-    private var labelling: UInt64 = 0
 
     private func described(_ id: UInt64, _ items: [MenuEntry], sub: Int?) {
         if let sub {
             guard let menu = menu ?? closed?.menu else { return }
-            label(items, id) { menu.fillSub(sub, $0 ?? items.map { var e = $0; if e.key != nil, e.text == nil { e.text = "?" }; return e }) }
-            return
+            return menu.fillSub(sub, items.map { var e = $0; if e.key != nil, e.text == nil { e.text = "?" }; return e })
         }
         if let w = windows.first(where: { $0.id == id }), lastPress.right { mute[w.appId] = items.isEmpty ? mute[w.appId, default: 0] + 1 : 0 }
         guard let m = mirror(id), m.onHold, menu == nil else { return }
-        guard items.contains(where: { $0.key != nil }) else { m.release(); return }
-        labelling = id
-        label(items, id) { [self] entries in
-            labelling = 0
-            guard let m = mirror(id), m.onHold else { return }
-            if let entries { show(m, entries) } else { log("menu text not readable, showing the picture"); m.release() }
-        }
-    }
-
-    /// Fills in what the app does not say by reading the picture, which may still be fading in.
-    private func label(_ items: [MenuEntry], _ id: UInt64, tries: Int = 12, then: @escaping ([MenuEntry]?) -> Void) {
-        if !items.contains(where: { $0.key != nil && $0.text == nil }) { return then(items) }
-        // Not ready to read: a menu is shown as it is, a submenu keeps its "…" until then.
-        if !MenuText.ready { defaults.set(true, forKey: "menus.read"); MenuText.warmUp(); if labelling == id { return then(nil) } }
-        guard tries > 0, let m = mirror(id) ?? menu.flatMap({ mirror($0.popup) }) else { return then(nil) }
-        let again = { [self] in DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { self.label(items, id, tries: tries - 1, then: then) } }
-        guard let image = m.image else { return again() }
-        MenuText.read(image, size: m.frameSize_, k: m.k) { lines in
-            if let e = MenuText.label(items, with: lines, width: m.frameSize_.width) { then(e) } else { again() }
-        }
+        // Better its picture than a menu with a line nobody can name.
+        guard items.contains(where: { $0.key != nil }), !items.contains(where: { $0.key != nil && $0.text == nil }) else { m.release(); return }
+        show(m, items)
     }
 
     private func show(_ m: Mirror, _ entries: [MenuEntry]) {
@@ -925,21 +908,41 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if c.code == 47, c.mods == [PC.ctrl], let u = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !u.isEmpty { return pasteFiles(u) }
         tap(m.target?.isTerminal == true && [46, 47].contains(c.code) ? Combo(mods: [PC.ctrl, PC.shift], code: c.code) : c)
     }
+    /// A whole shortcut of the PC by its name, "ctrl+comma": it finds the keys.
+    func shortcut(_ name: String) {
+        guard let m = front else { return }
+        let before = mods; hold([])
+        m.afterFocus { [self] in link.send("k", hand: true) { $0.append(Data(name.utf8)) } }
+        hold(before)
+    }
     /// The PC key that types this letter with the Mac's layout.
     private func key(_ ch: Character) -> UInt32 {
         for (mac, linux) in evdev where mac < 0x33 && UCKey.char(UInt16(mac))?.lowercased() == String(ch) { return linux }
         return 0
     }
 
+    /// What a GNOME program has behind its "burger" button goes in the menu bar.
+    private lazy var burger: Burger? = onlyApp == nil || isDesktop ? nil : Burger(self) { [unowned self] in buildMenus() }
+    /// This window came in front.
+    func inFront(_ m: Mirror) { if m.isTop { burger?.ask(m.info.id) } }
+
     private func buildMenus() {
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? appName, ctrl = PC.ctrl, shift = PC.shift
+        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])   // ours is in View: no second one from macOS
         let main = NSMenu(); NSApp.mainMenu = main
         func add(_ t: String) -> NSMenu { let i = NSMenuItem(), m = NSMenu(title: t); i.submenu = m; main.addItem(i); return m }
         let browser = onlyApp == nil || ["edge", "chrom", "firefox", "brave"].contains { onlyApp!.lowercased().contains($0) }
 
-        let a = add(name)
+        burger?.begin()
+        /// What programs have in common: the command the program offers, if it tells them (`Burger`), else the keys they all know. Not there when it is known to have no such thing.
+        func usual(_ m: NSMenu, _ what: String, _ title: String, _ k: String, _ combo: Combo, _ mods: NSEvent.ModifierFlags = .command, always: Bool = false) {
+            // Keys do as well as an action that cannot be reached, and files of the Mac can be pasted with them.
+            if burger?.standard(what)?.action != nil, what != "paste" { burger!.add(m, what, title, k, mods) }
+            else if always || burger?.whole != true || burger?.standard(what) != nil { press(m, title, k, mods, combo) }
+        }
+        let a = add(name); burger?.app(a)
         if separate { a.addItem(withTitle: loc("Settings…"), action: #selector(showSettings), keyEquivalent: ",").target = self; a.addItem(.separator()) }
-        if onlyApp != nil { if !isDesktop { press(a, loc("Settings…"), ",", .command, Combo(mods: [ctrl], code: 51)) }
+        if onlyApp != nil { if !isDesktop, burger?.add(a, "settings", loc("Settings…"), ",") != true, burger?.whole != true { press(a, loc("Settings…"), ",", .command, Combo(mods: [ctrl], code: 51)) }
             let i = a.addItem(withTitle: loc("Sound on the Mac"), action: #selector(toggleSound(_:)), keyEquivalent: ""); i.target = self; i.state = soundHere ? .on : .off
             if !isDesktop { a.addItem(withTitle: loc("Show in Spotlight"), action: #selector(toggleChosen), keyEquivalent: "").target = self }
             a.addItem(.separator()) }
@@ -953,29 +956,34 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
         if onlyApp != nil, !isDesktop { let q = a.addItem(withTitle: loc("Also Quit on \(host)"), action: #selector(quitBoth), keyEquivalent: "q"); q.keyEquivalentModifierMask = [.command, .option]; q.target = self }
 
         let f = add(loc("File"))
-        if browser { press(f, loc("New Tab"), "t", .command, Combo(mods: [ctrl], code: key("t"))) }
-        press(f, loc("New Window"), "n", .command, Combo(mods: [ctrl], code: key("n")))
-        press(f, loc("Open…"), "o", .command, Combo(mods: [ctrl], code: key("o")))
-        f.addItem(.separator())
-        press(f, loc("Close"), "w", .command, Combo(mods: [ctrl], code: key("w")))
-        press(f, loc("Save"), "s", .command, Combo(mods: [ctrl], code: key("s")))
-        press(f, loc("Save As…"), "s", [.command, .shift], Combo(mods: [ctrl, shift], code: key("s")))
-        f.addItem(.separator()); press(f, loc("Print…"), "p", .command, Combo(mods: [ctrl], code: key("p")))
+        burger?.add(f, "new", nil, "n")
+        if burger?.add(f, "new-tab", loc("New Tab"), "t") != true, browser { press(f, loc("New Tab"), "t", .command, Combo(mods: [ctrl], code: key("t"))) }
+        if burger?.standard("new-window") != nil || burger?.standard("new") == nil { usual(f, "new-window", loc("New Window"), "n", Combo(mods: [ctrl], code: key("n"))) }
+        usual(f, "open", loc("Open…"), "o", Combo(mods: [ctrl], code: key("o")))
+        burger?.file(f); Burger.line(f)
+        usual(f, "close", loc("Close"), "w", Combo(mods: [ctrl], code: key("w")), always: true)
+        usual(f, "save", loc("Save"), "s", Combo(mods: [ctrl], code: key("s")))
+        usual(f, "save-as", loc("Save As…"), "s", Combo(mods: [ctrl, shift], code: key("s")), [.command, .shift])
+        for n in ["rename", "properties", "trash"] { burger?.add(f, n) }
+        if burger?.whole != true || burger?.standard("print") != nil { Burger.line(f) }
+        usual(f, "print", loc("Print…"), "p", Combo(mods: [ctrl], code: key("p")))
 
         let e = add(loc("Edit"))
-        press(e, loc("Undo"), "z", .command, Combo(mods: [ctrl], code: key("z")))
-        press(e, loc("Redo"), "z", [.command, .shift], Combo(mods: [ctrl, shift], code: key("z")))
+        usual(e, "undo", loc("Undo"), "z", Combo(mods: [ctrl], code: key("z")), always: true)
+        usual(e, "redo", loc("Redo"), "z", Combo(mods: [ctrl, shift], code: key("z")), [.command, .shift], always: true)
         e.addItem(.separator())
-        press(e, loc("Cut"), "x", .command, Combo(mods: [ctrl], code: key("x")))
-        press(e, loc("Copy"), "c", .command, Combo(mods: [ctrl], code: key("c")))
-        press(e, loc("Paste"), "v", .command, Combo(mods: [ctrl], code: key("v")))
+        usual(e, "cut", loc("Cut"), "x", Combo(mods: [ctrl], code: key("x")), always: true)
+        usual(e, "copy", loc("Copy"), "c", Combo(mods: [ctrl], code: key("c")), always: true)
+        usual(e, "paste", loc("Paste"), "v", Combo(mods: [ctrl], code: key("v")), always: true)
         press(e, loc("Paste and Match Style"), "v", [.command, .shift], Combo(mods: [ctrl, shift], code: key("v")))
-        press(e, loc("Select All"), "a", .command, Combo(mods: [ctrl], code: key("a")))
-        e.addItem(.separator()); press(e, loc("Find…"), "f", .command, Combo(mods: [ctrl], code: key("f")))
-        e.addItem(.separator())
+        usual(e, "select-all", loc("Select All"), "a", Combo(mods: [ctrl], code: key("a")), always: true)
+        burger?.edit(e); Burger.line(e)
+        usual(e, "find", loc("Find…"), "f", Combo(mods: [ctrl], code: key("f")))
+        burger?.add(e, "find-next", loc("Find Next"), "g"); burger?.add(e, "find-previous", loc("Find Previous"), "g", [.command, .shift]); burger?.add(e, "replace", loc("Find and Replace…"))
+        Burger.line(e)
         let p = e.addItem(withTitle: loc("Fill In a Password…"), action: #selector(fillLogin), keyEquivalent: ""); p.target = self
 
-        let v = add(loc("View"))
+        let v = add(loc("View")); burger?.view(v)
         if isDesktop {
             Mode.items(mode, self, #selector(chooseMode(_:))).forEach(v.addItem); v.addItem(.separator())
             let o = v.addItem(withTitle: loc("Overview"), action: #selector(overview), keyEquivalent: String(UnicodeScalar(NSUpArrowFunctionKey)!)); o.keyEquivalentModifierMask = [.command, .control]; o.target = self
@@ -987,16 +995,24 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
             press(v, loc("Reload Page"), "r", .command, Combo(mods: [ctrl], code: key("r")))
             press(v, loc("Previous Page"), "[", .command, Combo(mods: [PC.alt], code: PC.left)); press(v, loc("Next Page"), "]", .command, Combo(mods: [PC.alt], code: PC.right)); v.addItem(.separator())
         }
-        press(v, loc("Actual Size"), "0", .command, Combo(mods: [ctrl], code: 82))
-        press(v, loc("Zoom In"), "+", .command, Combo(mods: [ctrl], code: 78)); press(v, loc("Zoom Out"), "-", .command, Combo(mods: [ctrl], code: 74))
-        v.addItem(.separator()); v.addItem(withTitle: loc("Enter Full Screen"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
+        burger?.add(v, "sidebar"); burger?.add(v, "reload", loc("Reload"), "r"); Burger.line(v)
+        usual(v, "zoom-reset", loc("Actual Size"), "0", Combo(mods: [ctrl], code: 82))
+        usual(v, "zoom-in", loc("Zoom In"), "+", Combo(mods: [ctrl], code: 78)); usual(v, "zoom-out", loc("Zoom Out"), "-", Combo(mods: [ctrl], code: 74))
+        Burger.line(v); v.addItem(withTitle: loc("Enter Full Screen"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f").keyEquivalentModifierMask = [.command, .control]
+
+        burger?.others(add)
 
         let w = add(loc("Window"))
         w.addItem(withTitle: loc("Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
         w.addItem(withTitle: loc("Zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         if !isDesktop { let d = w.addItem(withTitle: loc("Stop Showing on the Mac"), action: #selector(detach), keyEquivalent: "w"); d.keyEquivalentModifierMask = [.command, .option]; d.target = self }
-        w.addItem(.separator()); w.addItem(withTitle: loc("Bring All to Front"), action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        burger?.window(w)
+        Burger.line(w); w.addItem(withTitle: loc("Bring All to Front"), action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
         NSApp.windowsMenu = w
+        if let burger {
+            if burger.helps { let h = add(loc("Help")); burger.help(h); NSApp.helpMenu = h }
+            main.items.compactMap(\.submenu).forEach { $0.delegate = burger }
+        }
 
         guard isMain, status == nil else { return }
         let i = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); status = i
@@ -1088,6 +1104,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuI
             switch a[0] {
             case "pick": menu?.pick(rest) ?? log("replay: no menu"); continue
             case "cancel": menu?.cancel(); continue
+            case "bar": burger?.play(rest); continue
+            case "front": mirrors.values.first { $0.isTop }.map(inFront); continue
             case "action": Task { @MainActor in await Actions.play(a.count > 1 ? a[1] : "", a.dropFirst(2).joined(separator: " ")) }; continue
             case "launcher": rest == "hide" ? launcher.hide() : launcher.show(choosing: rest == "choose"); continue
             case "choose", "unchoose": choose(rest, a[0] == "choose"); continue

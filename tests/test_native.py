@@ -30,7 +30,7 @@ if part == "gtk":
     h.wait(lambda: not any("Faux renard" in x["title"] for x in h.windows))
     start("gnome-text-editor --standalone", "TextEditor"); start("nautilus --new-window /usr/share", "Nautilus", 2)
     for sid, x, y, b in ((2, 600, 500, 0x111), (1, 300, 300, 0x111)):
-        t = time.monotonic(); h.send("F", sid); time.sleep(.3); h.right(sid, x, y); m = h.heard("menu", since=t); check("menu contextuel GTK4 lu", m and len([i for i in m["items"] if "key" in i]) > 3, m and m.get("ms")); m and show(m); h.key(1); h.wait(lambda: not any(x["popup"] for x in h.windows))
+        t = time.monotonic(); h.send("F", sid); time.sleep(.3); h.right(sid, x, y); m = h.heard("menu", since=t); check("menu contextuel GTK4 lu", m and len([i for i in m["items"] if "key" in i]) > 3, m and m.get("ms")); m and show(m); check("   avec tous ses textes", m and all(i.get("text") for i in m["items"] if "key" in i), m); h.key(1); h.wait(lambda: not any(x["popup"] for x in h.windows))
     e = next(x for x in h.windows if "TextEditor" in x["appId"]); t = time.monotonic(); h.click(1, e["w"] - 63, 23); m = h.heard("menu", since=t); check("menu principal GTK4 lu", bool(m and m["items"]), m and m.get("ms")); m and show(m); h.key(1); h.wait(lambda: not any(x["popup"] for x in h.windows)); h.shapes.clear()
     for x, y in ((300, 23), (300, 300), (300, 23)): h.send("M", 1, struct.pack("<ff", x, y)); time.sleep(.3)
     check("curseurs reconnus", h.shapes and "?" not in h.shapes, h.shapes)

@@ -44,6 +44,7 @@ On the real session: `tests/live.sh [restart] [modes]` starts the installed app 
 - `tests/play.sh "rclick Edge 500 400" 1 "pick Inspecter" 1` replays gestures in the test app (list in `Controller.replay`).
 - `--channel <name>` gives a copy of the app its own settings, small apps and connection. Always use it, or `--quiet`, next to the installed app.
 - `tests/actions.sh`: what Spotlight does with an action, from the words typed to the window on the PC, played from inside the app; `tests/actions.py` checks what macOS reads about them. Spotlight itself is not driven. `tests/test_find.py`: the search of files on the PC.
+- `tests/test_burger.py`: the commands of eight GNOME programs, their language, their place, their ticks and what they do, and shortcuts pressed by their name. `tests/bar.sh`: the same in the menu bar of the Mac.
 - `tests/test_secret.py`: what a password manager marks does not go to the Mac, neither when it is copied nor when GNOME offers it again without the mark.
 - `tests/test_gone.py`: a Mac that vanishes while SSH still looks open (`TL_QUIET`: after how many seconds of silence the PC side leaves, 180 otherwise).
 - `TLT_EXTRA="uuid uuid"` also loads other extensions of the PC.

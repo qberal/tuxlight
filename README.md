@@ -11,7 +11,7 @@ It is not remote desktop software: there is no picture of a desktop to look at (
 ## What it does
 
 - **Windows**: title bar, traffic lights, shadow, full screen, tiling: all macOS. The buttons GNOME would draw are hidden while a Mac is there.
-- **Menus and dialogs**: read through the accessibility interface of Linux and shown as Mac menus and sheets. What a program does not describe is shown as its own picture.
+- **Menus and dialogs**: read through the accessibility interface of Linux and shown as Mac menus and sheets. What a program does not describe is shown as its own picture. What GNOME programs hide behind their ☰ button and in their list of shortcuts is in the menu bar of the Mac, each command where Apple’s guidelines want it.
 - **Dock and launcher**: ⌃⌥L opens a launcher with the open windows and all the programs of the PC. Each program has its own small Mac app, with a penguin on its icon. Spotlight only sees those you choose.
 - **Actions in Spotlight** (macOS 26 or later), Shortcuts and Siri: “Open Linux App”, “Go to Linux Window”, “Open Linux File”, which finds any file of the PC by its name, “Open Mac File on Linux” and “Change Linux Mode”. Type the action, then a few letters of what you want. They need a build signed with an Apple certificate, see below.
 - **Files**: the home folder of the PC is in the Finder. A PDF opened on the PC opens in Preview, and saving it saves it on the PC. You choose per type and per program.

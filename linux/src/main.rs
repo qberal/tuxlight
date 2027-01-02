@@ -9,6 +9,7 @@
 //!   tuxlight load             loads the GNOME extension, or its new version, in the open session, without logging out
 
 mod apps;
+mod burger;
 mod capture;
 mod clipboard;
 mod cursor;
@@ -19,6 +20,7 @@ mod ffi;
 mod files;
 mod find;
 mod gpu;
+mod hig;
 mod host;
 mod load;
 mod mic;

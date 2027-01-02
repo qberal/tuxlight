@@ -430,6 +430,8 @@ export default class TuxlightExtension extends Extension {
                 const [sw, sh] = this._shadows.get(w) ?? [0, 0];  // none for a moment after leaving the maximized state
                 this._shadows.set(w, [Math.max(sw, b.width - f.width), Math.max(sh, b.height - f.height)]);
             }
+            // Where a GTK program offers what its menus do: see burger.rs.
+            const bus = w.gtk_unique_bus_name, at = w.gtk_window_object_path;
             list.push({
                 id: w.get_id(), title: w.get_title() ?? '',
                 app: app?.get_name() ?? w.get_wm_class() ?? '',
@@ -440,6 +442,7 @@ export default class TuxlightExtension extends Extension {
                 x: f.x, y: f.y, w: f.width, h: f.height,
                 resizable: w.resizeable, minimized: w.minimized,
                 maximized: full && !this._big.has(w), big: this._big.has(w), focus: w.has_focus(), full: w.is_fullscreen(),
+                gtk: bus && at ? [bus, w.gtk_application_object_path ?? '', at] : undefined,
             });
             margins.push([w.get_id(), f.x - b.x, f.y - b.y,
                 b.x + b.width - f.x - f.width, b.y + b.height - f.y - f.height, w.get_pid()]);

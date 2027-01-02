@@ -701,7 +701,7 @@ final class Mirror: RemoteView, NSWindowDelegate {
         return false
     }
     func windowDidBecomeKey(_ n: Notification) {
-        placeLights()
+        placeLights(); app.inFront(self)
         if !info.focus || info.minimized { focusRemote() }
     }
     func windowDidResignKey(_ n: Notification) { app.releaseKeys(); lostFocus(); placeLights() }

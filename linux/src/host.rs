@@ -313,6 +313,11 @@ impl Host {
                 }
                 b'B' => { let (b, down) = (f.u32()? as i32, f.u8()? != 0); self.pressed.store(down, Relaxed); self.input("NotifyPointerButton", &(b, down)) }
                 b'K' => self.input("NotifyKeyboardKeycode", &(f.u32()?, f.u8()? != 0)),
+                // A whole shortcut, by its name: "ctrl+comma".
+                b'k' => {
+                    let keys = crate::hig::syms(&String::from_utf8_lossy(p)).unwrap_or_default();
+                    for (k, down) in keys.iter().map(|k| (k, true)).chain(keys.iter().rev().map(|k| (k, false))) { self.input("NotifyKeyboardKeysym", &(*k, down)); }
+                }
                 b'A' => { // pixels
                     let (x, y, source) = (f.f32()? as f64, f.f32()? as f64, f.u8()?);
                     let k = if std::env::var_os("TL_RAW_SCROLL").is_some() { 1. } else { let c = self.scroll_of(win); if source & 2 != 0 { c.0 } else { c.1 } };

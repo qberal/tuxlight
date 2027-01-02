@@ -1354,7 +1354,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "tuxlight"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "base64",
  "bindgen",
@@ -1365,6 +1365,7 @@ dependencies = [
  "pkg-config",
  "regex-lite",
  "resvg",
+ "roxmltree",
  "serde",
  "serde_json",
  "tar",
@@ -1378,7 +1379,7 @@ dependencies = [
 
 [[package]]
 name = "tuxlight-net"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "libc",
  "reed-solomon-simd",
