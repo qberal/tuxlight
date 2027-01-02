@@ -26,7 +26,7 @@ It is not remote desktop software: there is no picture of a desktop to look at (
 
 ## How fast
 
-SSH only introduces the two machines. Then everything goes over an encrypted UDP transport of its own, in the spirit of [Kyber](https://kyber.tech) and of video calls: repair packets instead of round trips, a rate that is measured, pictures that get coarser rather than late, and sharp again when nothing moves.
+SSH only introduces the two machines. Then everything goes over an encrypted UDP transport of its own: repair packets instead of round trips, a rate that is measured, pictures that get coarser rather than late, and sharp again when nothing moves.
 
 | Network | Key to picture | Scrolling | Age of a picture while scrolling |
 |---|---|---|---|
